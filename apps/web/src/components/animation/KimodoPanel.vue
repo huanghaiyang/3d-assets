@@ -730,11 +730,59 @@ const kimodoTagOptions = computed(() => {
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'));
 });
 
-/** 按标签筛选后的结果列表（轮询/导入仍在 animations 上操作，不受筛选影响） */
-const visibleAnimations = computed(() =>
+/** 按标签筛选后的完整结果列表（轮询/导入仍在 animations 上操作，不受筛选影响） */
+const filteredAnimations = computed(() =>
   animations.value.filter(
     (item) => !tagFilter.value || store.tagsOf(kimodoTagKey(item.id)).includes(tagFilter.value),
   ),
+);
+
+// ===== 生成结果分页 =====
+/** 每页条数选项 */
+const RESULT_PAGE_SIZES = [10, 20, 50];
+const resultPage = ref(1);
+const resultPageSize = ref(10);
+
+const resultTotalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredAnimations.value.length / resultPageSize.value)),
+);
+
+/** 当前页的结果；分页只影响展示，轮询/导入/删除仍按完整列表操作 */
+const pagedAnimations = computed(() => {
+  const start = (resultPage.value - 1) * resultPageSize.value;
+  return filteredAnimations.value.slice(start, start + resultPageSize.value);
+});
+
+/** 页码窗口：当前页附近最多 5 个 */
+const resultPageItems = computed(() => {
+  const total = resultTotalPages.value;
+  const current = resultPage.value;
+  const items: number[] = [];
+  const start = Math.max(1, Math.min(current - 2, total - 4));
+  const end = Math.min(total, Math.max(current + 2, 5));
+  for (let index = start; index <= end; index += 1) items.push(index);
+  return items;
+});
+
+function setResultPage(page: number): void {
+  resultPage.value = Math.min(Math.max(1, page), resultTotalPages.value);
+}
+
+function onResultPageSize(event: Event): void {
+  const size = Number((event.target as HTMLSelectElement).value);
+  resultPageSize.value = RESULT_PAGE_SIZES.includes(size) ? size : RESULT_PAGE_SIZES[0]!;
+  resultPage.value = 1;
+}
+
+// 切换标签筛选时回到第一页；结果被删除/刷新变少时把页码夹回有效范围
+watch(tagFilter, () => {
+  resultPage.value = 1;
+});
+watch(
+  () => filteredAnimations.value.length,
+  () => {
+    if (resultPage.value > resultTotalPages.value) resultPage.value = resultTotalPages.value;
+  },
 );
 
 /** 打开某条结果的标签编辑行，并让输入框获得焦点 */
@@ -1143,11 +1191,11 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="list">
-                <p v-if="visibleAnimations.length === 0" class="empty">
+                <p v-if="filteredAnimations.length === 0" class="empty">
                   {{ animations.length === 0 ? '还没有生成结果，先写提示词开始生成。' : '没有带该标签的生成结果。' }}
                 </p>
                 <div
-                  v-for="item in visibleAnimations"
+                  v-for="item in pagedAnimations"
                   :key="item.id"
                   class="item"
                   :class="{ active: selectedId === item.id }"
@@ -1271,6 +1319,48 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
+
+              <!-- 结果分页：只在清单下方占一行，不随列表滚动 -->
+              <footer v-if="filteredAnimations.length > 0" class="rpager">
+                <button class="rpager-btn" type="button" :disabled="resultPage <= 1" title="第一页" @click="setResultPage(1)">
+                  «
+                </button>
+                <button class="rpager-btn" type="button" :disabled="resultPage <= 1" title="上一页" @click="setResultPage(resultPage - 1)">
+                  ‹
+                </button>
+                <button
+                  v-for="item in resultPageItems"
+                  :key="item"
+                  class="rpager-btn"
+                  :class="{ active: item === resultPage }"
+                  type="button"
+                  @click="setResultPage(item)"
+                >
+                  {{ item }}
+                </button>
+                <button
+                  class="rpager-btn"
+                  type="button"
+                  :disabled="resultPage >= resultTotalPages"
+                  title="下一页"
+                  @click="setResultPage(resultPage + 1)"
+                >
+                  ›
+                </button>
+                <button
+                  class="rpager-btn"
+                  type="button"
+                  :disabled="resultPage >= resultTotalPages"
+                  title="最后一页"
+                  @click="setResultPage(resultTotalPages)"
+                >
+                  »
+                </button>
+                <span class="rpager-info">{{ resultPage }}/{{ resultTotalPages }} 页</span>
+                <select class="rpager-size" :value="resultPageSize" title="每页数量" @change="onResultPageSize">
+                  <option v-for="size in RESULT_PAGE_SIZES" :key="size" :value="size">{{ size }} / 页</option>
+                </select>
+              </footer>
             </section>
 
             <section class="right">
@@ -2747,6 +2837,53 @@ onBeforeUnmount(() => {
 }
 .itag-input:focus {
   border-color: var(--accent);
+}
+/* ===== 结果分页：清单下方固定一行 ===== */
+.rpager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.rpager-btn {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.rpager-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.rpager-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+.rpager-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.rpager-info {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.rpager-size {
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font-size: 10px;
 }
 .state {
   color: var(--text-dim);
