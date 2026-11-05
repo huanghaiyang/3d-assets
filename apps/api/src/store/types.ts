@@ -217,4 +217,16 @@ export interface PersistedState {
   settings: AppSettings;
   /** 动画预览里用户记录的 FBX 文件夹（有序，仅供只读扫描） */
   animationDirs: string[];
+  /**
+   * 动画标签：key → 标签数组。
+   *
+   * key 的两种取值（与前端 AnimationGrid 的卡片一一对应）：
+   *  - 原生 FBX：动画库扫描结果的绝对路径（file.path）；
+   *  - 新建 / 拼接动画项目：`project:<项目 id>`。
+   *
+   * 与项目 JSON 分开存的原因：原生 FBX 是只读的、不能写回源文件夹；
+   * 统一放在 state.json 里可以让两类卡片使用同一套读写接口。
+   * 数组内标签均已 trim 去重（大小写不敏感），单条 ≤ 24 字符，单个动画 ≤ 12 个。
+   */
+  animationTags: Record<string, string[]>;
 }

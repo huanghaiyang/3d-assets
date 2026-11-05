@@ -153,6 +153,53 @@ export interface AnimationDeps {
   /** 读取/保存用户选择的文件夹（持久记录） */
   getDirs: () => string[];
   setDirs: (dirs: string[]) => Promise<void>;
+  /** 读取全部动画标签（key = FBX 绝对路径 或 `project:<id>`） */
+  getTags: () => Record<string, string[]>;
+  /** 覆盖某个动画的标签；传空数组表示删除该动画的标签条目 */
+  setTags: (key: string, tags: string[]) => Promise<void>;
+}
+
+/** 单个动画最多标签数（与前端输入限制保持一致） */
+const MAX_TAGS_PER_ANIMATION = 12;
+/** 单条标签最大字符数 */
+const MAX_TAG_CHARS = 24;
+/** 标签 key 最大长度：Windows 绝对路径可能很长，留足余量 */
+const MAX_TAG_KEY_CHARS = 512;
+
+/**
+ * 归一化单条标签输入。
+ * @param raw 任意请求体值
+ * @returns 去掉首尾空白与开头的 `#`、折叠内部连续空白并截断到 24 字符后的标签；
+ *          非字符串、清洗后为空、或包含换行的输入返回 null（调用方丢弃）
+ */
+function normalizeTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const tag = raw
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, MAX_TAG_CHARS);
+  if (!tag) return null;
+  return tag;
+}
+
+/**
+ * 归一化标签数组：逐条清洗、按大小写不敏感去重（保留首次写法）、限制总数。
+ * @param raw 任意请求体值（期望字符串数组）
+ * @returns 清洗后的标签数组；raw 不是数组时返回空数组
+ */
+function normalizeTagList(raw: unknown[]): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const tag = normalizeTag(item);
+    if (!tag) continue;
+    const lower = tag.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    tags.push(tag);
+  }
+  return tags;
 }
 
 export async function registerAnimationRoutes(app: FastifyInstance, deps: AnimationDeps): Promise<void> {
@@ -219,6 +266,48 @@ export async function registerAnimationRoutes(app: FastifyInstance, deps: Animat
     await deps.setDirs(resolved);
     log.info(`动画文件夹已更新：${resolved.length} 个`);
     return { dirs: resolved, missing: [], defaultDir: path.resolve(config.animationDir), saved: resolved };
+  });
+
+  /**
+   * 读取全部动画标签。
+   * key 为原生 FBX 的绝对路径，或新建 / 拼接动画项目的 `project:<id>`；
+   * 前端拉取列表后在本地按 key 关联到卡片。
+   * @returns 200 `{ tags: Record<string, string[]> }`（没有标签时为空对象）
+   */
+  app.get('/api/anim/tags', async () => {
+    return { tags: deps.getTags() };
+  });
+
+  /**
+   * 覆盖单个动画的标签（整体替换语义，前端每次提交该动画的完整标签数组）。
+   * 之所以不在 /projects/:id 上做：原生 FBX 是只读的，标签必须与项目 JSON 分开存。
+   *
+   * @body key: string   动画标识：FBX 绝对路径或 `project:<id>`，≤ 512 字符
+   * @body tags: string[] 标签数组：最多 12 条、每条 ≤ 24 字符；
+   *                      空数组表示删除该动画的全部标签
+   * @returns 200 `{ key, tags }`（服务端清洗后的结果）；
+   *          400 key 非法 / tags 不是数组 / 标签数量超限；500 磁盘写入失败
+   */
+  app.put('/api/anim/tags', async (request, reply) => {
+    const body = (request.body ?? {}) as { key?: unknown; tags?: unknown };
+    if (typeof body.key !== 'string') return reply.code(400).send({ error: 'key 必须是字符串' });
+    const key = body.key.trim();
+    if (!key || key.length > MAX_TAG_KEY_CHARS) {
+      return reply.code(400).send({ error: `key 必须为 1–${MAX_TAG_KEY_CHARS} 字符` });
+    }
+    if (!Array.isArray(body.tags)) return reply.code(400).send({ error: 'tags 必须是数组' });
+    if (body.tags.length > MAX_TAGS_PER_ANIMATION) {
+      return reply.code(400).send({ error: `每个动画最多 ${MAX_TAGS_PER_ANIMATION} 个标签` });
+    }
+
+    const tags = normalizeTagList(body.tags);
+    try {
+      await deps.setTags(key, tags);
+    } catch (err) {
+      return reply.code(500).send({ error: `保存标签失败：${(err as Error).message}` });
+    }
+    log.info(`动画标签已更新：${path.basename(key)} → ${tags.length} 个`);
+    return { key, tags };
   });
 
   /**

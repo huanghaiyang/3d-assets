@@ -10,7 +10,7 @@
  * 其余逻辑（分页、搜索高亮、封面 IntersectionObserver、回收站预览）与拼接无关，
  * 仅保留原有说明，不再逐行注释。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../ui/Icon.vue';
 import { useAnimationStore } from '@/stores/animation';
 import type { NewAnimationProject } from '@/stores/animation';
@@ -58,12 +58,90 @@ watch(
   },
 );
 
-onMounted(() => setupObserver());
+onMounted(() => {
+  setupObserver();
+  // 捕获阶段监听：点空白处 / 切到其它卡片时关闭标签弹层
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
+});
 
 onBeforeUnmount(() => {
   observer?.disconnect();
   observer = null;
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
 });
+
+// ===== 动画标签：卡片标签行 + 单个动画的编辑弹层 =====
+
+/** 弹层当前编辑的动画：key 为 FBX 绝对路径或 `project:<id>`，left/top 为视口坐标 */
+interface TagEditorState {
+  key: string;
+  name: string;
+  left: number;
+  top: number;
+}
+
+const tagEditor = ref<TagEditorState | null>(null);
+const tagDraft = ref('');
+const tagInputRef = ref<HTMLInputElement | null>(null);
+
+/**
+ * 在卡片旁打开标签弹层。
+ *
+ * 定位策略：以卡片外框为锚点，弹层贴在卡片下方；
+ * 下方空间不足时翻到卡片上方，左右都限制在视口内（弹层宽度 240px）。
+ * 之所以用 fixed 定位而不是卡片内联编辑器：动画卡片只有约 108px 宽，
+ * 内联输入框和标签几乎无法排布，独立弹层对三类卡片（原生 FBX / 新建 / 拼接）都能复用。
+ */
+function openTagEditor(event: MouseEvent, key: string, name: string): void {
+  const trigger = event.currentTarget as HTMLElement | null;
+  const card = (trigger?.closest('.anim-card') as HTMLElement | null) ?? trigger;
+  const rect = card?.getBoundingClientRect();
+  const width = 240;
+  const height = 200;
+  const left = rect ? Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) : 8;
+  const top = rect
+    ? rect.bottom + 6 + height > window.innerHeight
+      ? Math.max(8, rect.top - height - 6)
+      : rect.bottom + 6
+    : 8;
+  tagEditor.value = { key, name, left, top };
+  tagDraft.value = '';
+  nextTick(() => tagInputRef.value?.focus());
+}
+
+function closeTagEditor(): void {
+  tagEditor.value = null;
+}
+
+/** 回车提交：校验通过才清空输入框，失败时保留内容方便修改 */
+function submitTag(): void {
+  const editor = tagEditor.value;
+  if (!editor) return;
+  if (store.addTag(editor.key, tagDraft.value)) tagDraft.value = '';
+}
+
+function removeEditorTag(tag: string): void {
+  const editor = tagEditor.value;
+  if (!editor) return;
+  store.removeTag(editor.key, tag);
+}
+
+/** 点击弹层之外关闭；弹层内部点击会因为 closest('.tag-popover') 命中而被忽略 */
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!tagEditor.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('.tag-popover')) return;
+  tagEditor.value = null;
+}
+
+/** 卡片的标签数组：原生 FBX 用文件路径，项目用 project:<id> */
+function fileTags(file: AnimationFile): string[] {
+  return store.tagsOf(file.path);
+}
+
+function projectTags(project: NewAnimationProject): string[] {
+  return store.tagsOf(store.projectTagKey(project.id));
+}
 
 function pick(file: AnimationFile): void {
   void store.select(file);
@@ -224,19 +302,40 @@ function onPageSize(event: Event): void {
           </option>
         </select>        <span class="page-info">第 {{ store.page }}/{{ store.totalPages }} 页 · 本页 {{ files.length }} 个</span>
       </div>
+      <!-- 标签筛选：只列出当前动画库里真实在用的标签，点击切换筛选（再次点击取消） -->
+      <div v-if="store.tagOptions.length > 0" class="tag-filter-row">
+        <span class="tag-filter-label">
+          <Icon name="hash" :size="11" />
+          标签
+        </span>
+        <button
+          v-for="option in store.tagOptions"
+          :key="option.tag"
+          class="tag-filter-chip"
+          :class="{ active: store.tagFilter === option.tag }"
+          type="button"
+          :title="`只显示带「${option.tag}」标签的动画（${option.count} 个）`"
+          @click="store.toggleTagFilter(option.tag)"
+        >
+          {{ option.tag }}<span class="tag-filter-count">{{ option.count }}</span>
+        </button>
+        <button v-if="store.tagFilter" class="tag-filter-clear" type="button" title="清除标签筛选" @click="store.clearTagFilter()">
+          清除
+        </button>
+      </div>
     </div>
 
     <div ref="listRef" class="grid-wrap">
       <!-- 分区一：普通「新建动画」（store.clipAnimations，即 kind !== 'strips'） -->
-      <section v-if="store.clipAnimations.length > 0" class="new-section">
+      <section v-if="store.visibleClipAnimations.length > 0" class="new-section">
         <div class="section-head">
           <Icon name="plus" :size="11" />
           <span>新建动画</span>
-          <span class="chip">{{ store.clipAnimations.length }}</span>
+          <span class="chip">{{ store.visibleClipAnimations.length }}</span>
         </div>
         <div class="grid">
           <div
-            v-for="project in store.clipAnimations"
+            v-for="project in store.visibleClipAnimations"
             :key="project.id"
             class="anim-card new-card"
             :class="{ active: store.activeNewAnimationId === project.id }"
@@ -278,7 +377,29 @@ function onPageSize(event: Event): void {
                 {{ project.baseName }} · {{ project.imported ? project.imported.name : '无动画数据' }}
               </span>
             </template>
+            <div v-if="projectTags(project).length > 0" class="tag-row">
+              <button
+                v-for="tag in projectTags(project).slice(0, 3)"
+                :key="tag"
+                class="tag-chip"
+                :class="{ active: store.tagFilter === tag }"
+                type="button"
+                :title="`按标签「${tag}」筛选`"
+                @click.stop="store.toggleTagFilter(tag)"
+              >
+                #{{ tag }}
+              </button>
+              <span v-if="projectTags(project).length > 3" class="tag-more">+{{ projectTags(project).length - 3 }}</span>
+            </div>
             <div class="card-actions">
+              <button
+                class="card-icon"
+                type="button"
+                title="编辑标签"
+                @click.stop="openTagEditor($event, store.projectTagKey(project.id), project.name)"
+              >
+                <Icon name="hash" :size="12" />
+              </button>
               <button
                 class="card-icon"
                 type="button"
@@ -308,15 +429,15 @@ function onPageSize(event: Event): void {
         kind 来自后端项目摘要（projectFromSaved 里 item.kind ?? (composition ? 'strips' : 'clip')），
         所以分区判定不依赖前端猜测，老数据带 composition 也能正确归类。
       -->
-      <section v-if="store.stripsAnimations.length > 0" class="new-section strips-section">
+      <section v-if="store.visibleStripsAnimations.length > 0" class="new-section strips-section">
         <div class="section-head">
           <Icon name="flip" :size="11" />
           <span>拼接动画</span>
-          <span class="chip">{{ store.stripsAnimations.length }}</span>
+          <span class="chip">{{ store.visibleStripsAnimations.length }}</span>
         </div>
         <div class="grid">
           <div
-            v-for="project in store.stripsAnimations"
+            v-for="project in store.visibleStripsAnimations"
             :key="project.id"
             class="anim-card new-card"
             :data-path="store.projectCoverKey(project)"
@@ -360,12 +481,34 @@ function onPageSize(event: Event): void {
               <span class="name" :title="project.name">{{ project.name }}</span>
               <span class="name-sub">{{ project.stripCount ?? 0 }} 个源动画 · 拼接</span>
             </template>
+            <div v-if="projectTags(project).length > 0" class="tag-row">
+              <button
+                v-for="tag in projectTags(project).slice(0, 3)"
+                :key="tag"
+                class="tag-chip"
+                :class="{ active: store.tagFilter === tag }"
+                type="button"
+                :title="`按标签「${tag}」筛选`"
+                @click.stop="store.toggleTagFilter(tag)"
+              >
+                #{{ tag }}
+              </button>
+              <span v-if="projectTags(project).length > 3" class="tag-more">+{{ projectTags(project).length - 3 }}</span>
+            </div>
             <!--
               悬浮操作区（不透明度由 CSS 控制，仅 hover/active 时显示）：
               拼接项目比普通项目多一个前置的「编辑拼接」入口；
               重命名复用同一套逻辑；删除对已保存项目是移入回收站（confirmAction 二次确认）。
             -->
             <div class="card-actions">
+              <button
+                class="card-icon"
+                type="button"
+                title="编辑标签"
+                @click.stop="openTagEditor($event, store.projectTagKey(project.id), project.name)"
+              >
+                <Icon name="hash" :size="12" />
+              </button>
               <button class="card-icon" type="button" title="编辑拼接" @click.stop="editComposition(project)">
                 <Icon name="flip" :size="12" />
               </button>
@@ -399,7 +542,9 @@ function onPageSize(event: Event): void {
         {{
           store.files.length === 0
             ? '这些文件夹里没有 .fbx 文件'
-            : `没有匹配「${store.keyword}」的动画`
+            : store.keyword.trim()
+              ? `没有匹配「${store.keyword}」的动画`
+              : `没有带「${store.tagFilter}」标签的动画`
         }}
       </p>
       <p v-if="store.truncated" class="state warn">文件过多，仅显示前一部分</p>
@@ -438,6 +583,15 @@ function onPageSize(event: Event): void {
             >
               <Icon name="refresh" :size="11" :class="{ spin: store.isRefreshingCover(file.path) }" />
             </button>
+            <!-- 原生 FBX 的标签入口：同样悬浮显示，点击打开标签弹层 -->
+            <button
+              class="tag-open"
+              type="button"
+              title="编辑标签"
+              @click.stop="openTagEditor($event, file.path, file.relative)"
+            >
+              <Icon name="hash" :size="11" />
+            </button>
           </div>
           <span class="name" :title="file.relative">
             <span
@@ -447,6 +601,20 @@ function onPageSize(event: Event): void {
               >{{ segment.text }}</span
             >
           </span>
+          <div v-if="fileTags(file).length > 0" class="tag-row">
+            <button
+              v-for="tag in fileTags(file).slice(0, 3)"
+              :key="tag"
+              class="tag-chip"
+              :class="{ active: store.tagFilter === tag }"
+              type="button"
+              :title="`按标签「${tag}」筛选`"
+              @click.stop="store.toggleTagFilter(tag)"
+            >
+              #{{ tag }}
+            </button>
+            <span v-if="fileTags(file).length > 3" class="tag-more">+{{ fileTags(file).length - 3 }}</span>
+          </div>
         </div>
       </div>
     </div>
@@ -494,6 +662,48 @@ function onPageSize(event: Event): void {
         <option v-for="size in store.pageSizes" :key="size" :value="size">{{ size }} / 页</option>
       </select>
     </footer>
+    <!--
+      标签编辑弹层：fixed 定位在卡片旁，原生 FBX / 新建 / 拼接三类卡片共用。
+      @click.stop 防止点击弹层时触发下层卡片的选择；弹层内部的 pointerdown 由
+      onDocumentPointerDown 里的 closest('.tag-popover') 判断，因此不会误关闭。
+    -->
+    <div
+      v-if="tagEditor"
+      class="tag-popover"
+      :style="{ left: `${tagEditor.left}px`, top: `${tagEditor.top}px` }"
+      @click.stop
+    >
+      <div class="tag-popover-head">
+        <Icon name="hash" :size="11" />
+        <span class="tag-popover-title" :title="tagEditor.name">{{ tagEditor.name }}</span>
+        <button class="tag-popover-close" type="button" title="关闭" @click="closeTagEditor()">
+          <Icon name="close" :size="11" />
+        </button>
+      </div>
+      <div class="tag-popover-body">
+        <span v-for="tag in store.tagsOf(tagEditor.key)" :key="tag" class="tag-chip removable">
+          #{{ tag }}
+          <button type="button" class="tag-remove" title="移除标签" @click="removeEditorTag(tag)">
+            <Icon name="close" :size="8" />
+          </button>
+        </span>
+        <span v-if="store.tagsOf(tagEditor.key).length === 0" class="tag-empty">还没有标签</span>
+      </div>
+      <form class="tag-form" @submit.prevent="submitTag">
+        <input
+          ref="tagInputRef"
+          v-model="tagDraft"
+          class="tag-input"
+          type="text"
+          maxlength="24"
+          placeholder="输入标签后回车"
+        />
+        <button class="tag-submit" type="submit" title="添加标签">
+          <Icon name="plus" :size="11" />
+        </button>
+      </form>
+      <p class="tag-hint">最多 12 个标签，每条 24 字以内；按「#」开头的输入会自动去掉 #</p>
+    </div>
   </aside>
 </template>
 
@@ -605,6 +815,76 @@ function onPageSize(event: Event): void {
   flex: none;
   font-size: 11px;
   color: var(--text-faint);
+}
+
+/* ===== 标签筛选条（只在存在标签时出现，位于文件夹筛选下方） ===== */
+.tag-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.tag-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.tag-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 132px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-app);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.tag-filter-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.tag-filter-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-filter-count {
+  flex: none;
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+.tag-filter-chip.active .tag-filter-count {
+  color: var(--accent);
+}
+
+.tag-filter-clear {
+  padding: 1px 6px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.tag-filter-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .grid-wrap {
@@ -779,6 +1059,34 @@ function onPageSize(event: Event): void {
   border-color: var(--accent);
 }
 
+/* 原生 FBX 卡片左下角的标签入口，与右下角封面刷新按钮对称 */
+.tag-open {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: rgba(16, 17, 24, 0.82);
+  color: var(--text-dim);
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.anim-card:hover .tag-open,
+.anim-card:focus-within .tag-open {
+  opacity: 1;
+}
+
+.tag-open:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
 .anim-card:hover {
   border-color: var(--border-strong);
   background: var(--bg-hover);
@@ -856,6 +1164,182 @@ function onPageSize(event: Event): void {
   font-weight: 600;
   background: rgba(124, 92, 255, 0.18);
   border-radius: 2px;
+}
+
+/* ===== 卡片上的标签行：最多展示 3 个，点击即按该标签筛选 ===== */
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tag-chip {
+  max-width: 100%;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9px;
+  line-height: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-chip:hover,
+.tag-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-more {
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+/* ===== 标签编辑弹层 ===== */
+.tag-popover {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 240px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel-2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+.tag-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.tag-popover-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tag-popover-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.tag-popover-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tag-popover-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+/* 弹层里的标签带删除按钮，比卡片上的展示态稍大一些 */
+.tag-chip.removable {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 3px 1px 6px;
+  border-color: var(--border-strong);
+  background: var(--bg-app);
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.tag-remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.tag-empty {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.tag-form {
+  display: flex;
+  gap: 4px;
+}
+
+.tag-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+
+.tag-input:focus {
+  border-color: var(--accent);
+}
+
+.tag-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-submit:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+.tag-hint {
+  margin: 0;
+  font-size: 9px;
+  line-height: 1.4;
+  color: var(--text-faint);
 }
 
 .state {

@@ -17,6 +17,7 @@ onMounted(() => {
   // 自动加载已记录的文件夹与已保存的新建动画（reload 内部会选中并预览第一个动画）
   void (async () => {
     await store.loadInfo();
+    await store.loadTags();
     await store.loadProjects();
     await store.reload();
     // 舞台点「去编辑」跳过来时，把对应 FBX 片段建成可编辑项目并打开

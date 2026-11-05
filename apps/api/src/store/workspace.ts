@@ -12,7 +12,7 @@ function emptySettings(): AppSettings {
 }
 
 function emptyState(): PersistedState {
-  return { version: STATE_VERSION, jobs: [], settings: emptySettings(), animationDirs: [] };
+  return { version: STATE_VERSION, jobs: [], settings: emptySettings(), animationDirs: [], animationTags: {} };
 }
 
 /**
@@ -95,6 +95,11 @@ export class Workspace {
   /** 动画预览记录的文件夹（只读扫描用，不会被写入） */
   get animationDirs(): string[] {
     return this.state.animationDirs;
+  }
+
+  /** 动画标签映射：key 为 FBX 绝对路径或 `project:<id>`，value 为标签数组 */
+  get animationTags(): Record<string, string[]> {
+    return this.state.animationTags;
   }
 
   findJob(id: string): Job | undefined {
@@ -203,9 +208,51 @@ function normalize(raw: Partial<PersistedState>): PersistedState {
         (item): item is string => typeof item === 'string' && item.trim().length > 0,
       );
     }
+    // 标签映射：结构被手改脏时只保留合法条目，避免列表接口把脏数据抛给前端
+    state.animationTags = normalizeTagMap(raw.animationTags);
     // 服务重启后，正在轮询/下载的任务由 worker 接手
   }
   return state;
+}
+
+/** 单条标签最大长度，与路由层校验保持一致 */
+const TAG_MAX_CHARS = 24;
+/** 单个动画最多标签数，与路由层校验保持一致 */
+const TAG_MAX_COUNT = 12;
+
+/**
+ * 状态文件里的动画标签映射归一化。
+ *
+ * 处理规则（不抛错，脏条目直接丢弃）：
+ *  - key 必须是非空字符串（路径 / `project:<id>`），按原样保留大小写；
+ *  - value 必须是数组；其中非字符串、trim 后为空的元素丢弃；
+ *  - 每条标签 trim 并截断到 24 字符，超过 12 条时只保留前 12 条；
+ *  - 去重按大小写不敏感，保留首次出现的写法；
+ *  - 清洗后为空数组的 key 不写入结果（避免空条目无限累积）。
+ *
+ * @param raw 状态文件里的任意值
+ * @returns 干净的 key → 标签数组映射；raw 不是对象时返回空对象
+ */
+function normalizeTagMap(raw: unknown): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object') return result;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key.trim() || !Array.isArray(value)) continue;
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    for (const item of value) {
+      if (typeof item !== 'string') continue;
+      const tag = item.trim().slice(0, TAG_MAX_CHARS);
+      if (!tag) continue;
+      const lower = tag.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      tags.push(tag);
+      if (tags.length >= TAG_MAX_COUNT) break;
+    }
+    if (tags.length > 0) result[key] = tags;
+  }
+  return result;
 }
 
 /** 设置迁移：旧版本的单一混元 Key → providers.hunyuan3d.apiKey */

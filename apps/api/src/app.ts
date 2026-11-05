@@ -105,6 +105,14 @@ export async function buildApp(): Promise<AppContext> {
         state.animationDirs = dirs;
       });
     },
+    getTags: () => workspace.animationTags,
+    // 空数组表示「该动画已无标签」，直接删 key，避免状态文件里留下空条目
+    setTags: async (key, tags) => {
+      await workspace.mutate((state) => {
+        if (tags.length > 0) state.animationTags[key] = tags;
+        else delete state.animationTags[key];
+      });
+    },
   });
   await app.register(registerFileRoutes);
   await app.register(registerFsRoutes);

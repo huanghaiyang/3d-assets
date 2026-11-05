@@ -146,6 +146,27 @@ export const animationApi = {
   saveDirs: (dirs: string[]) =>
     request<AnimationDirsResponse>('/api/anim/dirs', { method: 'PUT', body: JSON.stringify({ dirs }) }),
 
+  // ===== 动画标签（服务端持久化；原生 FBX 与新建/拼接动画共用一套接口） =====
+
+  /**
+   * 读取全部动画标签。
+   * key 的取值：原生 FBX 的绝对路径（AnimationFile.path），
+   * 或新建 / 拼接动画项目的 `project:<项目 id>`（非已保存的本地项目也用同一前缀）。
+   */
+  tags: () => request<{ tags: Record<string, string[]> }>('/api/anim/tags'),
+
+  /**
+   * 覆盖单个动画的标签（整体替换语义）。
+   * @param key 动画标识：FBX 绝对路径或 `project:<id>`，≤ 512 字符
+   * @param tags 标签数组：最多 12 条、每条 ≤ 24 字符；传空数组即清除该动画的标签
+   * @returns 服务端清洗后的 `{ key, tags }`
+   */
+  setTags: (key: string, tags: string[]) =>
+    request<{ key: string; tags: string[] }>('/api/anim/tags', {
+      method: 'PUT',
+      body: JSON.stringify({ key, tags }),
+    }),
+
   // ===== 新建动画 / 拼接动画（内置白模 + 导入/烘焙的动画数据） =====
 
   /** 手指形态库（从现有 Mixamo 动画采样去重；refresh 时后台重建） */

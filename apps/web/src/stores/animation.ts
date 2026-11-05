@@ -116,6 +116,22 @@ export const useAnimationStore = defineStore('animation', () => {
   const keyword = ref('');
   const folderFilter = ref<string>(ALL_FOLDERS);
 
+  // ===== 动画标签（服务端持久化，原生 FBX 与新建/拼接动画共用） =====
+
+  /**
+   * 全部动画标签：key → 标签数组。
+   * key 的两种取值与卡片一一对应：
+   *  - 原生 FBX：`file.path`（绝对路径）；
+   *  - 新建 / 拼接项目：`project:<项目 id>`（本地未保存项目也用该前缀，保存后 id 不变）。
+   */
+  const animationTags = ref<Record<string, string[]>>({});
+  /** 当前标签筛选：null 表示不筛选；同一时间只按一个标签过滤 */
+  const tagFilter = ref<string | null>(null);
+  /** 单个动画最多标签数（与服务端校验一致） */
+  const TAG_MAX_COUNT = 12;
+  /** 单条标签最大字符数（与服务端校验一致） */
+  const TAG_MAX_CHARS = 24;
+
   // 分页
   const page = ref(1);
   const pageSize = ref(24);
@@ -153,6 +169,14 @@ export const useAnimationStore = defineStore('animation', () => {
    * 因此这里不需要（也不应该）去读 composition——列表接口本来就不返回它。
    */
   const stripsAnimations = computed(() => newAnimations.value.filter((item) => item.kind === 'strips'));
+  /** 按当前标签筛选后的普通新建动画（仅列表渲染使用，不影响编辑状态） */
+  const visibleClipAnimations = computed(() =>
+    clipAnimations.value.filter((item) => matchesTag(projectTagKey(item.id))),
+  );
+  /** 按当前标签筛选后的拼接动画 */
+  const visibleStripsAnimations = computed(() =>
+    stripsAnimations.value.filter((item) => matchesTag(projectTagKey(item.id))),
+  );
   const activeNewAnimation = computed(
     () => newAnimations.value.find((item) => item.id === activeNewAnimationId.value) ?? null,
   );
@@ -242,7 +266,9 @@ export const useAnimationStore = defineStore('animation', () => {
   const rankedFiles = computed<{ file: AnimationFile; indices: number[] }[]>(() => {
     const query = keyword.value.trim();
     const inFolder = files.value.filter(
-      (file) => folderFilter.value === ALL_FOLDERS || file.sourceDir === folderFilter.value,
+      (file) =>
+        (folderFilter.value === ALL_FOLDERS || file.sourceDir === folderFilter.value) &&
+        matchesTag(file.path),
     );
     if (!query) return inFolder.map((file) => ({ file, indices: [] }));
 
@@ -283,6 +309,130 @@ export const useAnimationStore = defineStore('animation', () => {
     for (const file of files.value) map.set(file.sourceDir, file.sourceLabel);
     return [...map.entries()].map(([value, label]) => ({ value, label }));
   });
+
+  // ===== 动画标签：读取 / 编辑 / 筛选 =====
+
+  /** 新建 / 拼接项目的标签 key；id 在本地创建时就确定，保存到服务端后不变 */
+  function projectTagKey(id: string): string {
+    return `project:${id}`;
+  }
+
+  /** 当前标签筛选是否命中某动画（tagFilter 为 null 时一律命中） */
+  function matchesTag(key: string): boolean {
+    const filter = tagFilter.value;
+    if (!filter) return true;
+    return (animationTags.value[key] ?? []).includes(filter);
+  }
+
+  /** 取某个动画的标签（不存在时返回空数组） */
+  function tagsOf(key: string): string[] {
+    return animationTags.value[key] ?? [];
+  }
+
+  /**
+   * 全部标签选项（按使用数量降序），只统计动画库里当前真实存在的卡片。
+   * 这样文件被移走 / 项目被删除后，遗留的标签不会继续出现在筛选条里。
+   */
+  const tagOptions = computed(() => {
+    const counts = new Map<string, number>();
+    const bump = (key: string) => {
+      for (const tag of animationTags.value[key] ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    };
+    for (const file of files.value) bump(file.path);
+    for (const project of newAnimations.value) bump(projectTagKey(project.id));
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'));
+  });
+
+  /** 读取服务端保存的全部标签（动画库加载时调用一次） */
+  async function loadTags(): Promise<void> {
+    try {
+      animationTags.value = (await animationApi.tags()).tags ?? {};
+    } catch (err) {
+      toast('error', `读取动画标签失败：${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * 覆盖某个动画的标签（乐观更新 + 失败回滚）。
+   *
+   * 之所以先改本地：点击标签/回车添加后要立即看到反馈；
+   * 服务端接口是整体替换语义，所以提交的是「这一份动画的完整标签数组」。
+   *
+   * @param key 动画标识：FBX 绝对路径或 `project:<id>`
+   * @param next 新的完整标签数组；空数组表示清除全部标签
+   * @returns 是否保存成功（失败时已回滚本地状态并 toast）
+   */
+  async function setTags(key: string, next: string[]): Promise<boolean> {
+    const previous = animationTags.value[key];
+    const optimistic = { ...animationTags.value };
+    if (next.length > 0) optimistic[key] = next;
+    else delete optimistic[key];
+    animationTags.value = optimistic;
+
+    try {
+      await animationApi.setTags(key, next);
+      return true;
+    } catch (err) {
+      const rolledBack = { ...animationTags.value };
+      if (previous) rolledBack[key] = previous;
+      else delete rolledBack[key];
+      animationTags.value = rolledBack;
+      toast('error', `保存标签失败：${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * 给动画添加一个标签。
+   * 前端先做规范化与去重，避免把空白标签、重复标签发到服务端。
+   * @param key 动画标识
+   * @param raw 用户输入的原始标签（可带开头的 `#`）
+   * @returns 是否通过校验（通过时已在后台发起保存，失败会回滚并 toast）
+   */
+  function addTag(key: string, raw: string): boolean {
+    const tag = raw
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, ' ')
+      .slice(0, TAG_MAX_CHARS);
+    if (!tag) {
+      toast('error', '标签不能为空');
+      return false;
+    }
+    const current = tagsOf(key);
+    if (current.length >= TAG_MAX_COUNT) {
+      toast('error', `每个动画最多 ${TAG_MAX_COUNT} 个标签`);
+      return false;
+    }
+    if (current.some((item) => item.toLowerCase() === tag.toLowerCase())) {
+      toast('info', `标签「${tag}」已存在`);
+      return false;
+    }
+    void setTags(key, [...current, tag]);
+    return true;
+  }
+
+  /** 移除某个动画的一个标签（大小写不敏感匹配） */
+  function removeTag(key: string, tag: string): void {
+    const lower = tag.toLowerCase();
+    const next = tagsOf(key).filter((item) => item.toLowerCase() !== lower);
+    if (next.length === tagsOf(key).length) return;
+    void setTags(key, next);
+  }
+
+  /** 点选 / 取消某个标签筛选（同一时间只保留一个） */
+  function toggleTagFilter(tag: string): void {
+    tagFilter.value = tagFilter.value === tag ? null : tag;
+    setPage(1);
+  }
+
+  /** 清除标签筛选 */
+  function clearTagFilter(): void {
+    tagFilter.value = null;
+    setPage(1);
+  }
 
   function toast(kind: AnimationToast['kind'], text: string): void {
     const id = ++toastSeq;
@@ -1661,6 +1811,19 @@ export const useAnimationStore = defineStore('animation', () => {
     newAnimations,
     clipAnimations,
     stripsAnimations,
+    visibleClipAnimations,
+    visibleStripsAnimations,
+    animationTags,
+    tagFilter,
+    tagOptions,
+    tagsOf,
+    projectTagKey,
+    loadTags,
+    setTags,
+    addTag,
+    removeTag,
+    toggleTagFilter,
+    clearTagFilter,
     activeNewAnimationId,
     activeNewAnimation,
     importingAnimation,
