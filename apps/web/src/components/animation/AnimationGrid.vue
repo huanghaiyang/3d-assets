@@ -894,10 +894,15 @@ function onPageSize(event: Event): void {
   padding: 10px;
 }
 
+/*
+ * 动画列表瀑布流：卡片的标签行数不同（0～3 行），高度天然不一致。
+ * 用多列布局而不是 grid：grid 会把同一行的卡片拉伸对齐到本行最高卡片，
+ * 矮卡片下方会留出空白；多列布局让下一张卡片直接接在上一张下面。
+ * 注意阅读顺序是「先填满一列，再进入下一列」，与 DOM 顺序一致（Tab 焦点顺序相同）。
+ */
 .grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
-  gap: 8px;
+  column-width: 108px;
+  column-gap: 8px;
 }
 
 .new-section {
@@ -1016,6 +1021,10 @@ function onPageSize(event: Event): void {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* 多列瀑布流：卡片宽度铺满当前列，纵向间距由 margin 控制，避免卡片被拆到两列 */
+  width: 100%;
+  margin: 0 0 8px;
+  break-inside: avoid;
   padding: 5px;
   min-width: 0;
   border: 1px solid var(--border);
