@@ -345,12 +345,27 @@ export const useAnimationStore = defineStore('animation', () => {
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'));
   });
 
-  /** 读取服务端保存的全部标签（动画库加载时调用一次） */
-  async function loadTags(): Promise<void> {
+  /** 是否已经从服务端成功读取过一次标签 */
+  let tagsLoaded = false;
+  /** 正在进行的标签读取请求：多处同时调用时复用，避免重复请求 */
+  let tagsLoading: Promise<void> | null = null;
+
+  /** 读取服务端保存的全部标签（动画库 / Kimodo 结果共用，重复调用会直接复用结果） */
+  async function loadTags(force = false): Promise<void> {
+    if (tagsLoaded && !force) return;
+    if (tagsLoading) return tagsLoading;
+    tagsLoading = (async () => {
+      try {
+        animationTags.value = (await animationApi.tags()).tags ?? {};
+        tagsLoaded = true;
+      } catch (err) {
+        toast('error', `读取动画标签失败：${(err as Error).message}`);
+      }
+    })();
     try {
-      animationTags.value = (await animationApi.tags()).tags ?? {};
-    } catch (err) {
-      toast('error', `读取动画标签失败：${(err as Error).message}`);
+      await tagsLoading;
+    } finally {
+      tagsLoading = null;
     }
   }
 
@@ -1117,6 +1132,9 @@ export const useAnimationStore = defineStore('animation', () => {
       toast('error', '视图尚未准备好，请稍候');
       return false;
     }
+    // 写入真实数据前先撤掉手型预览：预览还原的是应用前的姿态，
+    // 若在 applyAnimationData 之后再还原，会把刚写入的手型短暂盖掉。
+    player.setFingerPreview(null);
     if (selections.length === 0) {
       toast('error', '请先选择左手或右手的手指形态');
       return false;
@@ -1191,6 +1209,33 @@ export const useAnimationStore = defineStore('animation', () => {
       `已在 ${from.toFixed(2)}–${to.toFixed(2)} 秒替换 ${names}：写入 ${result.bones} 根手指骨（记得保存）`,
     );
     return true;
+  }
+
+  /**
+   * 手型预览（非破坏性）：把选中的手型直接叠加到当前显示的模型上。
+   *
+   * 与 applyFingerPoseSelection 的区别：
+   *  - 本函数只改播放器的显示姿态，不修改 project.data，也不会把项目标记为 dirty；
+   *  - 点「应用」才真正写入当前片段的 [from,to] 区间。
+   *
+   * @param selections 已选中的左右手形态（空数组表示清除预览）
+   * @returns 命中的手指骨数量；0 表示当前模型没有可匹配的手指骨
+   */
+  function previewFingerPose(selections: { side: FingerSide; preset: FingerPosePreset }[]): number {
+    if (!player) return 0;
+    if (selections.length === 0) {
+      player.setFingerPreview(null);
+      return 0;
+    }
+    // 左右手合并成一份骨骼名 → 四元数映射；播放器内部会再按归一化骨骼名匹配
+    const bones: Record<string, number[]> = {};
+    for (const item of selections) Object.assign(bones, item.preset.bones);
+    return player.setFingerPreview(bones);
+  }
+
+  /** 清除手型预览并还原暂停姿态下的手指旋转（应用手型成功后、关闭面板时调用） */
+  function clearFingerPreview(): void {
+    player?.setFingerPreview(null);
   }
 
   /**
@@ -1835,6 +1880,8 @@ export const useAnimationStore = defineStore('animation', () => {
     fingerPosesError,
     loadFingerPoses,
     applyFingerPoseSelection,
+    previewFingerPose,
+    clearFingerPreview,
     createNewAnimation,
     selectNewAnimation,
     exitNewAnimation,

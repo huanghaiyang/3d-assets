@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../ui/Icon.vue';
 import { useAnimationStore } from '@/stores/animation';
 import type { FingerPosePreset, FingerSide } from '@/api/animation';
@@ -104,15 +104,39 @@ watch(
   { immediate: true },
 );
 
-function apply(): void {
+/**
+ * 当前左右手选择 → 预览用的选区数组。
+ * 预览与「应用」共用这一份选择，避免两处逻辑选到不同的手型。
+ */
+function currentSelections(): { side: FingerSide; preset: FingerPosePreset }[] {
   const selections: { side: FingerSide; preset: FingerPosePreset }[] = [];
   if (leftPreset.value) selections.push({ side: 'left', preset: leftPreset.value });
   if (rightPreset.value) selections.push({ side: 'right', preset: rightPreset.value });
-  store.applyFingerPoseSelection(selections, start.value, end.value);
+  return selections;
+}
+
+// 点选手型后立即在 3D 视口预览：只覆盖显示姿态，不写入动画数据。
+// 取消选择（再次点击同一手型）会自动清除预览。
+watch(
+  [leftPreset, rightPreset],
+  () => {
+    store.previewFingerPose(currentSelections());
+  },
+  { immediate: true },
+);
+
+function apply(): void {
+  // 应用函数内部会先清除临时预览，再写入真实手指轨道
+  store.applyFingerPoseSelection(currentSelections(), start.value, end.value);
 }
 
 onMounted(() => {
   void store.loadFingerPoses();
+});
+
+// 面板关闭/切换时清除预览，避免手指保持在被覆盖的显示姿态
+onBeforeUnmount(() => {
+  store.clearFingerPreview();
 });
 </script>
 
@@ -122,8 +146,8 @@ onMounted(() => {
       <section class="block">
         <span class="field-label">手指骨</span>
         <p class="hint">
-          形态从现有 Mixamo 动画中采样并去重，左右手可分别选择。应用时只替换选中片段、选中时间段内的手指骨，
-          区间外与其它骨骼保持不变。
+          形态从现有 Mixamo 动画中采样并去重，左右手可分别选择。点选手型会立即在 3D 视口预览（不写入动画数据），
+          点「应用」才写入选中片段、选中时间段内的手指骨；区间外与其它骨骼保持不变。
         </p>
       </section>
 

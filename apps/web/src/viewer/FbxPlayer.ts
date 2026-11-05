@@ -208,6 +208,24 @@ export interface PoseState {
 const BOUNDS_SAMPLES = 6;
 
 /**
+ * 手指骨名归一化，用于「手型预览」与骨骼匹配。
+ *
+ * 手型库里保存的是 Mixamo 原始骨骼名（如 `mixamorigLeftHandThumb1`），
+ * 而 FBX 实际骨骼名可能是 `mixamorig:LeftHandThumb1`、`mixamorig_LeftHandThumb1`
+ * 或去掉前缀后的 `LeftHandThumb1`；同时不同 DCC 工具可能保留空格/下划线。
+ * 因此这里统一：去掉 mixamorig 前缀 → 去掉所有非字母数字字符 → 转小写。
+ *
+ * @param raw 原始骨骼名
+ * @returns 归一化后的骨骼标识（例如 `lefthandthumb1`）
+ */
+function canonicalFingerBoneName(raw: string): string {
+  return raw
+    .replace(/^mixamorig[:_]?/i, '')
+    .replace(/[^a-z0-9]/gi, '')
+    .toLowerCase();
+}
+
+/**
  * FBX 动画播放器。
  *
  * 与工作台的 ModelViewer 分开实现：这里关心 AnimationMixer、播放控制、
@@ -260,6 +278,12 @@ export class FbxPlayer {
   private poseBoneIds: string[] = [];
   private readonly poseEuler = new THREE.Euler();
   private selectedBoneId: string | null = null;
+
+  // ===== 手型预览（只叠加到当前显示姿态，不写入动画数据） =====
+  /** 手指骨名（归一化后）→ 预览用的本地旋转 */
+  private readonly fingerPreview = new Map<string, THREE.Quaternion>();
+  /** 预览第一次覆盖前的原始旋转：暂停状态下清除预览时用它还原真实姿态 */
+  private fingerPreviewRestore: { bone: THREE.Bone; quat: THREE.Quaternion }[] = [];
 
   // ===== 场景节点树（共用 NodeHighlighter）=====
   private sceneTree: SceneNode[] = [];
@@ -422,6 +446,13 @@ export class FbxPlayer {
     // 静止（暂停且相机没动）时直接跳过整帧渲染；姿态模式与显式改动仍会重绘
     if (!animating && !cameraChanged && !this.poseMode && !this.renderRequested) return;
     this.renderRequested = false;
+
+    // 手型预览必须叠在动画采样之后：播放时每帧 mixer 都会重写手指骨旋转
+    const previewedBones = this.applyFingerPreview();
+    if (previewedBones > 0 && !animating) {
+      this.skeleton?.refreshPositions();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     if (animating || this.poseMode) {
       // 骨骼随动画/手动摆姿移动，刷新叠加层与拾取用的点云，并同步重算阴影
@@ -1284,6 +1315,81 @@ export class FbxPlayer {
     this.setPlaying(!this.playing);
   }
 
+  /**
+   * 设置手型预览（非破坏性）。
+   *
+   * 用途：右侧「手指」面板点选手型时，立即在视口里看到该手型的握拢效果，
+   * 但**不写入**动画轨道；点「应用」才由 store 写入数据。
+   *
+   * 实现方式：把四元数按归一化骨骼名存起来，在每次渲染帧里、动画采样之后
+   * 覆盖到对应手指骨上；清除时还原第一次覆盖前的原始旋转。
+   *
+   * @param bones 归一化前后的骨骼名 → `[x, y, z, w]` 本地四元数；
+   *              传 null 清除预览并还原姿态
+   * @returns 命中的骨骼数量；0 表示当前模型没有可匹配的手指骨
+   */
+  setFingerPreview(bones: Record<string, number[]> | null): number {
+    this.clearFingerPreview();
+    if (!bones) return 0;
+
+    for (const [name, raw] of Object.entries(bones)) {
+      if (!raw || raw.length < 4) continue;
+      // 手型库保存的是归一化四元数，复制一份避免与数据源共享引用
+      const q = new THREE.Quaternion(raw[0], raw[1], raw[2], raw[3]);
+      q.normalize();
+      this.fingerPreview.set(canonicalFingerBoneName(name), q);
+    }
+    const matched = this.applyFingerPreview();
+    this.invalidateShadows();
+    this.requestRender();
+    return matched;
+  }
+
+  /**
+   * 把预览四元数覆盖到当前模型的骨骼上。
+   *
+   * 只在渲染帧里调用：播放中每帧 AnimationMixer 都会重写骨骼旋转，
+   * 所以必须放在采样之后覆盖；暂停时由 setFingerPreview / seek 触发的渲染帧也会走到这里。
+   *
+   * @returns 实际覆盖的骨骼数量
+   */
+  private applyFingerPreview(): number {
+    if (this.fingerPreview.size === 0 || !this.model) return 0;
+    // 手动摆姿势模式优先级更高，避免预览覆盖用户刚调整的手指
+    if (this.poseMode) return 0;
+
+    let matched = 0;
+    this.model.traverse((node) => {
+      const bone = node as THREE.Bone;
+      if (!bone.isBone) return;
+      const q = this.fingerPreview.get(canonicalFingerBoneName(bone.name));
+      if (!q) return;
+      // 每根骨骼只在第一次覆盖时保存原始旋转，之后重复覆盖不再更新备份
+      if (!this.fingerPreviewRestore.some((item) => item.bone === bone)) {
+        this.fingerPreviewRestore.push({ bone, quat: bone.quaternion.clone() });
+      }
+      bone.quaternion.copy(q);
+      matched += 1;
+    });
+    return matched;
+  }
+
+  /** 清除手型预览：还原暂停姿态下被临时覆盖的手指旋转 */
+  clearFingerPreview(): void {
+    // 手动摆姿模式下手型由用户直接控制，旧备份不应覆盖用户刚调的手指
+    if (this.fingerPreviewRestore.length > 0 && !this.poseMode) {
+      if (this.currentAction) {
+        // 用当前播放时间重新求值，避免还原成拖动时间轴之前的旧姿态
+        this.mixer?.update(0);
+      } else {
+        for (const item of this.fingerPreviewRestore) item.bone.quaternion.copy(item.quat);
+      }
+    }
+    this.fingerPreviewRestore = [];
+    this.fingerPreview.clear();
+    this.requestRender();
+  }
+
   setSpeed(speed: number): void {
     this.speed = Math.max(0.05, Math.min(4, speed));
     this.emitPlayback();
@@ -1453,6 +1559,8 @@ export class FbxPlayer {
     this.sceneTree = [];
     this.bonesById.clear();
     this.restPose.clear();
+    this.fingerPreview.clear();
+    this.fingerPreviewRestore = [];
     this.poseMode = false;
     if (this.skeleton) {
       this.scene.remove(this.skeleton.root);

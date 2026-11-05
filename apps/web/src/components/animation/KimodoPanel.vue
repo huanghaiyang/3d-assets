@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import VueJsonPretty from 'vue-json-pretty';
 import 'vue-json-pretty/lib/styles.css';
 import Icon from '../ui/Icon.vue';
@@ -640,6 +640,9 @@ async function remove(item: KimodoAnimation): Promise<void> {
   try {
     await kimodoApi.remove(item.id);
     if (selectedId.value === item.id) selectedId.value = null;
+    // 结果删除后清空它的标签，避免 state.json 里留下孤儿条目
+    void store.setTags(kimodoTagKey(item.id), []);
+    if (tagEditingId.value === item.id) cancelTags();
     await refresh();
   } catch (err) {
     notice.value = { kind: 'error', text: `删除失败：${(err as Error).message}` };
@@ -699,6 +702,69 @@ async function saveNote(item: KimodoAnimation): Promise<void> {
   }
 }
 
+// ===== 生成结果标签：与动画库共用服务端标签表，key 用 `kimodo:<任务 id>` =====
+/** 单个 Kimodo 结果在标签表里的 key；删除结果时会一并清除 */
+function kimodoTagKey(id: string): string {
+  return `kimodo:${id}`;
+}
+
+/** 取某条结果的标签（不存在时返回空数组） */
+function kimodoTags(item: KimodoAnimation): string[] {
+  return store.tagsOf(kimodoTagKey(item.id));
+}
+
+const tagEditingId = ref<string | null>(null);
+const tagDraft = ref('');
+const tagInput = ref<HTMLInputElement | null>(null);
+/** 结果列表的标签筛选（null 表示不筛选） */
+const tagFilter = ref<string | null>(null);
+
+/** 结果列表里实际在用的标签及数量（按数量降序），只统计当前结果 */
+const kimodoTagOptions = computed(() => {
+  const counts = new Map<string, number>();
+  for (const item of animations.value) {
+    for (const tag of store.tagsOf(kimodoTagKey(item.id))) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'));
+});
+
+/** 按标签筛选后的结果列表（轮询/导入仍在 animations 上操作，不受筛选影响） */
+const visibleAnimations = computed(() =>
+  animations.value.filter(
+    (item) => !tagFilter.value || store.tagsOf(kimodoTagKey(item.id)).includes(tagFilter.value),
+  ),
+);
+
+/** 打开某条结果的标签编辑行，并让输入框获得焦点 */
+function startTags(item: KimodoAnimation): void {
+  tagEditingId.value = item.id;
+  tagDraft.value = '';
+  void nextTick(() => tagInput.value?.focus());
+}
+
+function cancelTags(): void {
+  tagEditingId.value = null;
+  tagDraft.value = '';
+}
+
+/** 回车添加标签；校验失败时保留输入内容，方便用户修改 */
+function submitTag(item: KimodoAnimation): void {
+  if (!tagDraft.value.trim()) return;
+  if (store.addTag(kimodoTagKey(item.id), tagDraft.value)) tagDraft.value = '';
+}
+
+/** 移除某条结果的一个标签 */
+function removeKimodoTag(item: KimodoAnimation, tag: string): void {
+  store.removeTag(kimodoTagKey(item.id), tag);
+}
+
+/** 点选 / 取消标签筛选 */
+function toggleKimodoTagFilter(tag: string): void {
+  tagFilter.value = tagFilter.value === tag ? null : tag;
+}
+
 function formatTime(value: number): string {
   const date = new Date(value);
   return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
@@ -727,6 +793,8 @@ function onKeydown(event: KeyboardEvent): void {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown);
+  // 标签与动画库共用一份服务端数据；这里再调一次用于首次进入时补齐
+  void store.loadTags();
   void refresh();
   // 进度条与「生成中 xx%」需要连续走动，关闭抽屉时也要继续更新
   clock = window.setInterval(() => {
@@ -1056,10 +1124,30 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
+              <!-- 结果标签筛选：只列出当前结果在用的标签，点选切换筛选（再次点击取消） -->
+              <div v-if="kimodoTagOptions.length > 0" class="itag-filter">
+                <button
+                  v-for="option in kimodoTagOptions"
+                  :key="option.tag"
+                  class="itag-chip filter"
+                  :class="{ active: tagFilter === option.tag }"
+                  type="button"
+                  :title="`只显示带「${option.tag}」标签的结果（${option.count} 个）`"
+                  @click.stop="toggleKimodoTagFilter(option.tag)"
+                >
+                  #{{ option.tag }}<span class="itag-count">{{ option.count }}</span>
+                </button>
+                <button v-if="tagFilter" class="itag-clear" type="button" @click.stop="tagFilter = null">
+                  清除
+                </button>
+              </div>
+
               <div class="list">
-                <p v-if="animations.length === 0" class="empty">还没有生成结果，先写提示词开始生成。</p>
+                <p v-if="visibleAnimations.length === 0" class="empty">
+                  {{ animations.length === 0 ? '还没有生成结果，先写提示词开始生成。' : '没有带该标签的生成结果。' }}
+                </p>
                 <div
-                  v-for="item in animations"
+                  v-for="item in visibleAnimations"
                   :key="item.id"
                   class="item"
                   :class="{ active: selectedId === item.id }"
@@ -1096,6 +1184,34 @@ onBeforeUnmount(() => {
                     >
                       <span class="inote-tag">注释</span>{{ item.note }}
                     </button>
+                    <!-- 标签编辑行：与动画库共用服务端标签表，不写入任务 meta.json -->
+                    <div v-if="tagEditingId === item.id" class="itag-edit" @click.stop>
+                      <span v-for="tag in kimodoTags(item)" :key="tag" class="itag-chip editable">
+                        #{{ tag }}
+                        <button class="itag-x" type="button" title="移除标签" @click="removeKimodoTag(item, tag)">
+                          <Icon name="close" :size="8" />
+                        </button>
+                      </span>
+                      <input
+                        ref="tagInput"
+                        v-model="tagDraft"
+                        class="itag-input"
+                        type="text"
+                        maxlength="24"
+                        placeholder="输入标签，回车添加"
+                        @keydown.enter.prevent="submitTag(item)"
+                        @keydown.esc.stop.prevent="cancelTags"
+                      />
+                      <button class="itag-x done" type="button" title="完成" @click="cancelTags">
+                        <Icon name="check" :size="9" />
+                      </button>
+                    </div>
+                    <div v-else-if="kimodoTags(item).length > 0" class="itag-row" @click.stop>
+                      <span v-for="tag in kimodoTags(item)" :key="tag" class="itag-chip">#{{ tag }}</span>
+                      <button class="itag-more" type="button" title="编辑标签" @click="startTags(item)">
+                        编辑
+                      </button>
+                    </div>
                     <div v-if="item.status === 'running'" class="item-progress">
                       <div class="item-progress-fill" :style="{ width: `${percentOf(item)}%` }"></div>
                     </div>
@@ -1126,6 +1242,14 @@ onBeforeUnmount(() => {
                       @click.stop="startNote(item)"
                     >
                       <Icon name="edit" :size="12" />
+                    </button>
+                    <button
+                      class="btn btn-ghost btn-icon"
+                      type="button"
+                      title="编辑标签"
+                      @click.stop="startTags(item)"
+                    >
+                      <Icon name="hash" :size="12" />
                     </button>
                     <button
                       class="btn btn-ghost btn-icon"
@@ -2506,6 +2630,123 @@ onBeforeUnmount(() => {
 }
 .inote-input:focus {
   border-color: var(--primary);
+}
+/* ===== 结果标签：筛选条 / 卡片标签行 / 编辑行（与动画库共用服务端标签表） ===== */
+.itag-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.itag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  line-height: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.itag-chip.filter {
+  cursor: pointer;
+}
+.itag-chip.filter:hover,
+.itag-chip.filter.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.itag-count {
+  color: inherit;
+  opacity: 0.7;
+  font-size: 9px;
+}
+.itag-clear {
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+.itag-clear:hover {
+  color: var(--text);
+}
+.itag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  margin-top: 1px;
+}
+.itag-more {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+.itag-more:hover {
+  color: var(--text);
+}
+.itag-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.itag-chip.editable {
+  padding-right: 2px;
+  border-color: var(--border-strong);
+  color: var(--text-dim);
+}
+.itag-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+}
+.itag-x:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.itag-x.done {
+  border: 1px solid var(--border-strong);
+  color: var(--text-dim);
+}
+.itag-x.done:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.itag-input {
+  flex: 1;
+  min-width: 70px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 10.5px;
+  outline: none;
+}
+.itag-input:focus {
+  border-color: var(--accent);
 }
 .state {
   color: var(--text-dim);
