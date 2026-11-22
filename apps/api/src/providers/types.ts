@@ -81,6 +81,10 @@ export interface ProviderModelOption {
   value: string;
   label: string;
   hint?: string;
+  /** 该模型不支持、前端需要禁用的生成类型 */
+  disabledTypes?: readonly GenerateType[];
+  /** 该模型是否支持引擎的全部扩展视角（如混元 3.1 的八视图） */
+  extendedViews?: boolean;
 }
 
 export interface ProviderInfo {

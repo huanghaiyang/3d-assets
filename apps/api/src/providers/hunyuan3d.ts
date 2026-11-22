@@ -6,8 +6,15 @@
 
 import { Hunyuan3DClient, HunyuanApiError } from '../hunyuan/client.js';
 import type { File3D, ModelVersion, MultiViewImage, QueryJobData, SubmitJobRequest } from '../hunyuan/types.js';
-import { MODEL_VERSIONS } from '../hunyuan/types.js';
-import { DEFAULT_PARAMS, FACE_COUNT_DEFAULT, FACE_COUNT_MAX, FACE_COUNT_MIN, type GenerationParams } from '../store/types.js';
+import { DEFAULT_MODEL_VERSION, MODEL_VERSION_CAPABILITIES, MODEL_VERSIONS } from '../hunyuan/types.js';
+import {
+  DEFAULT_PARAMS,
+  FACE_COUNT_DEFAULT,
+  FACE_COUNT_MAX,
+  FACE_COUNT_MIN,
+  type GenerateType,
+  type GenerationParams,
+} from '../store/types.js';
 import {
   MissingProviderKeyError,
   ProviderError,
@@ -20,6 +27,15 @@ import {
   type ProviderSubmitResult,
   type ProviderVerifyResult,
 } from './types.js';
+
+/** 某个版本不支持的生成类型（界面据此禁用，服务端仍会再校验一次） */
+function disabledTypesOf(version: ModelVersion): GenerateType[] {
+  const caps = MODEL_VERSION_CAPABILITIES[version];
+  const disabled: GenerateType[] = [];
+  if (!caps.lowPoly) disabled.push('LowPoly');
+  if (!caps.sketch) disabled.push('Sketch');
+  return disabled;
+}
 
 const INFO: ProviderInfo = {
   id: 'hunyuan3d',
@@ -40,15 +56,21 @@ const INFO: ProviderInfo = {
     multiview: true,
     formats: ['OBJ', 'GLB', 'STL', 'FBX', 'USDZ'],
   },
-  models: [
-    { value: '3.0', label: '3.0', hint: '支持全部生成类型（含智能拓扑 / 草图）' },
-    { value: '3.1', label: '3.1', hint: '几何质量更好，但不支持智能拓扑与草图' },
-  ],
-  defaults: { ...DEFAULT_PARAMS, provider: 'hunyuan3d', model: '3.0' },
+  models: MODEL_VERSIONS.map((version) => {
+    const caps = MODEL_VERSION_CAPABILITIES[version];
+    return {
+      value: version,
+      label: caps.label,
+      hint: caps.hint,
+      disabledTypes: disabledTypesOf(version),
+      extendedViews: caps.extraViews.length > 0,
+    };
+  }),
+  defaults: { ...DEFAULT_PARAMS, provider: 'hunyuan3d', model: DEFAULT_MODEL_VERSION },
 };
 
 function asModelVersion(model: string): ModelVersion {
-  return (MODEL_VERSIONS as readonly string[]).includes(model) ? (model as ModelVersion) : '3.0';
+  return (MODEL_VERSIONS as readonly string[]).includes(model) ? (model as ModelVersion) : DEFAULT_MODEL_VERSION;
 }
 
 /** 把通用参数 + 输入映射成混元提交请求体 */
@@ -113,9 +135,16 @@ export const hunyuan3dProvider: GenerationProvider = {
       );
     }
     let { generateType, enablePbr } = params;
-    if (model === '3.1' && (generateType === 'LowPoly' || generateType === 'Sketch')) {
+    const caps = MODEL_VERSION_CAPABILITIES[model];
+    if (generateType === 'LowPoly' && !caps.lowPoly) {
       throw new ProviderError(
-        '模型版本 3.1 不支持 LowPoly（智能拓扑）与 Sketch（草图）模式，请改用 3.0 或切换生成类型。',
+        `模型版本 ${model} 不支持 LowPoly（智能拓扑），请改用 3.0 或切换生成类型。`,
+        'InvalidParameter.ModelGenerateType',
+      );
+    }
+    if (generateType === 'Sketch' && !caps.sketch) {
+      throw new ProviderError(
+        `模型版本 ${model} 不支持 Sketch（草图），请改用 3.0 或切换生成类型。`,
         'InvalidParameter.ModelGenerateType',
       );
     }

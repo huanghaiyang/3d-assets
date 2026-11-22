@@ -75,7 +75,7 @@ export function isActivePhase(phase: JobPhase): boolean {
 /**
  * 生成参数。
  *
- * `provider` 决定用哪个引擎，`model` 是该引擎内部的模型/版本标识（混元是 3.0/3.1，
+ * `provider` 决定用哪个引擎，`model` 是该引擎内部的模型/版本标识（混元是 3.1 / 3.0，
  * Tripo 是 v2.5-…，Meshy 是 meshy-5，空字符串表示用引擎默认）。
  * 其余字段是工作台的通用概念，由各引擎自行映射或忽略。
  */
@@ -94,7 +94,7 @@ export interface GenerationParams {
 /** 默认参数（混元生3D 的默认值，也是全新草稿的默认值） */
 export const DEFAULT_PARAMS: GenerationParams = {
   provider: DEFAULT_PROVIDER_ID,
-  model: '3.0',
+  model: '3.1',
   generateType: 'Normal',
   faceCount: 100_000,
   enablePbr: false,

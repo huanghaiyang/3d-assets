@@ -206,7 +206,7 @@ Content-Type:  application/json
 
 | 参数 | 说明 |
 | --- | --- |
-| `Model` | `3.0` / `3.1`；**3.1 不支持 `LowPoly` 与 `Sketch`** |
+| `Model` | `3.1`（默认）/ `3.0`；**3.1 不支持 `LowPoly` 与 `Sketch`**，并额外开放 `top/bottom/left_front/right_front` 四个视角 |
 | `Prompt` | 文生3D 描述，≤1024 字符；与其他图片输入互斥（`Sketch` 模式除外） |
 | `ImageBase64` | 参考图 base64（可带 `data:image/...;base64,` 前缀，本项目发送裸 base64），≤6MB，单边 128–5000 |
 | `MultiViewImages` | `[{ViewType, ViewImageUrl \| ViewImageBase64}]`，`ViewType` 取值 `left/right/back/top/bottom/left_front/right_front` |
@@ -216,7 +216,20 @@ Content-Type:  application/json
 | `PolygonType` | `triangle` / `quadrilateral`，仅 `LowPoly` 生效 |
 | `ResultFormat` | `OBJ` / `GLB` / `STL` / `FBX` / `USDZ`，**必须大写**；不传则默认同时返回 OBJ 与 GLB |
 
-### 4.3 查询结果
+### 4.3 模型版本
+
+版本差异集中在 `apps/api/src/hunyuan/types.ts` 的 `MODEL_VERSION_CAPABILITIES`，接口裁剪参数、
+前端禁用选项都从这张表推导，加新版本只需在这里加一行：
+
+| 版本 | 定位 | 支持生成类型 | 额外视角 |
+| --- | --- | --- | --- |
+| `3.1`（默认） | 几何 / 纹理质量更好，八视图重建 | Normal / Geometry | +4（八视图） |
+| `3.0` | 功能最全，可跑智能拓扑与草图 | Normal / LowPoly / Geometry / Sketch | — |
+
+切换版本不额外计费；需要 `LowPoly` 或 `Sketch` 时把模型版本切回 `3.0` 即可
+（前端会自动禁用不支持的生成类型，服务端 `normalizeParams` 再校验一次）。
+
+### 4.4 查询结果
 
 ```jsonc
 {
@@ -311,8 +324,8 @@ Content-Type:  application/json
 
 | 能力 | `hunyuan3d`（默认） | `tripo3d` | `meshy` |
 | --- | --- | --- | --- |
-| 输入模式 | 文生 / 图生 / 多视角（7 视角） | 文生 / 图生 / 多视角（2~4 张按多视角提交，1 张退化为单图） | 文生 / 图生 |
-| 生成类型 | Normal / LowPoly / Geometry / Sketch | Normal / LowPoly / Geometry | Normal / LowPoly / Geometry |
+| 输入模式 | 文生 / 图生 / 多视角（7 视角，3.1 起可用满 8 个视角） | 文生 / 图生 / 多视角（2~4 张按多视角提交，1 张退化为单图） | 文生 / 图生 |
+| 生成类型 | Normal / LowPoly / Geometry / Sketch（默认 3.1：Normal / Geometry） | Normal / LowPoly / Geometry | Normal / LowPoly / Geometry |
 | 面数区间 | 3,000 ~ 1,500,000 | 3,000 ~ 20,000（超出自动收窄） | 3,000 ~ 300,000 |
 | PBR | ✅ | ✅ | ❌（贴图在 refine 阶段产出） |
 | 输出格式 | OBJ / GLB / STL / FBX / USDZ | GLB | GLB / FBX / OBJ / USDZ |
@@ -419,7 +432,7 @@ Content-Type:  application/json
 | 场景节点树 | Mixamo FBX 解析出 `(Group) → Beta_Joints / Beta_Surface` 三个对象；点击 `Beta_Surface` 只高亮该网格（包围盒 + 淡暖色自发光），`Ctrl` 加选 `Beta_Joints` 得 2 个节点；「含骨骼节点」打开后 132 行、父节点标注 `129 骨骼`；搜索 `surface` 得 2 行（根 + 命中项）并高亮命中；换模型后自动重建并重新展开；0 控制台错误 |
 | 工作台节点树 | 右侧栏出现「素材库 14 / 节点」两个页签；选中 GLB 素材后解析出 11 个节点（`(Group) → AuxScene → FastTree → Bark_Trunk / Bark_Roots / Bark_Branch_L1-4 / Bark_Fruit / Leaves`）；点击节点高亮、单击替换、`Ctrl` 加选得 2 个；切回素材库 14 张卡片正常；换素材后节点树与选择都重置；动画页节点树回归正常；0 控制台错误 |
 | 只读验证 | 读取全部 18 个 FBX 前后：SHA256 全部一致、目录内无新增文件（非 fbx 项 0）、API 并发读取期间其它进程独占读取 40/40 次成功 |
-| 生成引擎抽象 | `npm run test:providers -w @h3d/api` **58 项断言全通过**（mock 网络，不联网不扣积分）：三引擎注册与默认引擎、混元提交体字段（PascalCase、图片走 `ImageBase64`）、Tripo 先 `upload` 换 `file_token` 再 `image_to_model`、面数收窄到 20000、`texture`/`pbr` 映射、优先 `pbr_model`、Meshy `preview → refine` 两步与白模不 refine、图生3D 传 data URI、结果格式映射、下载后转存、能力校验（Meshy 拒绝 Sketch / 多视角、Tripo 拒绝 OBJ、混元 3.1 拒绝 LowPoly）、**重试策略（可重试才重试 / 耗尽抛错 / 不重试不可重试错误）**、**取消端点（Tripo POST、Meshy DELETE、404/405 降级、混元无接口）** |
+| 生成引擎抽象 | `npm run test:providers -w @h3d/api` **69 项断言全通过**（mock 网络，不联网不扣积分）：三引擎注册与默认引擎、**混元默认版本 3.1 与版本能力表（3.1 禁用智能拓扑 / 草图、3.1 解锁八视图、3.0 不限类型）**、混元提交体字段（PascalCase、图片走 `ImageBase64`）、Tripo 先 `upload` 换 `file_token` 再 `image_to_model`、面数收窄到 20000、`texture`/`pbr` 映射、优先 `pbr_model`、Meshy `preview → refine` 两步与白模不 refine、图生3D 传 data URI、结果格式映射、下载后转存、能力校验（Meshy 拒绝 Sketch / 多视角、Tripo 拒绝 OBJ、混元 3.1 拒绝 LowPoly / Sketch、3.0 允许智能拓扑）、**重试策略（可重试才重试 / 耗尽抛错 / 不重试不可重试错误）**、**取消端点（Tripo POST、Meshy DELETE、404/405 降级、混元无接口）** |
 | 健壮性 / 数据安全 | `npm run test:state -w @h3d/api` **24 项断言全通过**：正常启动、state.json 损坏后从 `state.json.bak` 恢复并隔离坏文件、主文件丢失从备份恢复、损坏且无备份时回落空状态并标记 `recoveredFromCorrupt`、**无任务记录时拒绝批量删除素材目录**（真正孤儿才会清）、过期上传暂存只清 24h 以上、worker 取消三种分支（not-submitted / unsupported / failed）都立即落地「已取消」 |
 | 响应压缩 | `/api/state` 27,192 B → gzip 3,737 B（`content-encoding: gzip`、`vary: accept-encoding`）；小响应（`/api/health` 341 B）与 `/files/*` 不压缩 |
 | 前端拆包 | 动画预览页改为动态 `import()`：主包 950.9 KB → **860.6 KB**，另拆出 `AnimationPage` 94.7 KB + 20.9 KB CSS，首次进入动画页才加载；dev（5173）与生产（8787）均验证：切换页面正常、视口与轴向指示器出现、返回工作台无残留、0 控制台错误 |

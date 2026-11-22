@@ -7,10 +7,10 @@ import type { ViewType } from '@/api/types';
 const props = defineProps<{
   modelValue: Partial<Record<ViewType, PreparedImage>>;
   viewTypes: ViewType[];
-  /** 仅特定模型版本才支持的视角（混元 3.1），在界面上标注 */
-  version31Only: ViewType[];
-  /** 当前引擎的模型标识（字符串，'3.1' 时解锁额外视角） */
-  model: string;
+  /** 需要更高版本模型才支持的视角（混元 3.1 起的八视图），在界面上标注 */
+  restrictedViews: ViewType[];
+  /** 当前选中的模型版本是否已解锁这些扩展视角 */
+  extraViewsEnabled: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -39,12 +39,12 @@ function labelOf(viewType: ViewType): string {
 }
 
 function isRestricted(viewType: ViewType): boolean {
-  return props.version31Only.includes(viewType) && props.model !== '3.1';
+  return props.restrictedViews.includes(viewType) && !props.extraViewsEnabled;
 }
 
 function openPicker(viewType: ViewType): void {
   if (isRestricted(viewType)) {
-    emit('error', `${labelOf(viewType)}画面仅支持模型版本 3.1，请先切换到 3.1`);
+    emit('error', `${labelOf(viewType)}画面需要 3.1 及更高版本的模型，请先切换模型版本`);
     return;
   }
   activeSlot.value = viewType;

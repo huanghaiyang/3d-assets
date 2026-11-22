@@ -85,7 +85,7 @@ const FALLBACK_CAPABILITIES: ProviderCapabilities = {
 
 const FALLBACK_PARAMS: GenerationParams = {
   provider: 'hunyuan3d',
-  model: '3.0',
+  model: '3.1',
   generateType: 'Normal',
   faceCount: 100_000,
   enablePbr: false,
@@ -93,15 +93,25 @@ const FALLBACK_PARAMS: GenerationParams = {
   resultFormat: 'GLB',
 };
 
+/** 旧草稿里模型版本是历史默认值（3.0）时，迁移到新的默认版本；依赖 3.0 的生成类型保持不动 */
+function migrateDraftParams(params: GenerationParams): GenerationParams {
+  const needs30 = params.generateType === 'LowPoly' || params.generateType === 'Sketch';
+  if (params.provider === 'hunyuan3d' && params.model === '3.0' && !needs30) {
+    return { ...params, model: FALLBACK_PARAMS.model };
+  }
+  return params;
+}
+
 function loadDraft(): Draft {
   try {
     const raw = localStorage.getItem(DRAFT_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Draft>;
+      const params = migrateDraftParams({ ...FALLBACK_PARAMS, ...(parsed.params ?? {}) });
       return {
         mode: parsed.mode === 'image' || parsed.mode === 'multiview' ? parsed.mode : 'text',
         prompt: typeof parsed.prompt === 'string' ? parsed.prompt : '',
-        params: { ...FALLBACK_PARAMS, ...(parsed.params ?? {}) },
+        params,
       };
     }
   } catch {
@@ -149,7 +159,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const providerCapabilities = computed<ProviderCapabilities>(
     () => activeProviderInfo.value?.capabilities ?? FALLBACK_CAPABILITIES,
   );
-  const providerModels = computed(() => activeProviderInfo.value?.models ?? [{ value: '3.0', label: '3.0' }]);
+  const providerModels = computed(
+    () =>
+      activeProviderInfo.value?.models ?? [
+        { value: '3.1', label: '3.1' },
+        { value: '3.0', label: '3.0' },
+      ],
+  );
 
   /** 按引擎能力把参数裁剪到合法值（切换引擎 / 引擎模型变化时调用） */
   function applyProviderDefaults(info: ProviderSummary): void {
@@ -206,17 +222,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const max = Math.min(settings.value?.limits.faceCount.max ?? 1_500_000, range?.max ?? Number.POSITIVE_INFINITY);
     const next: GenerationParams = { ...params.value, provider: info.id };
 
-    if (!caps.generateTypes.includes(next.generateType)) next.generateType = defaults.generateType;
+    // 先确认模型合法，再按该模型的能力裁剪生成类型
     if (info.models.length > 0 && !info.models.some((model) => model.value === next.model)) {
       next.model = defaults.model;
     }
+    if (!caps.generateTypes.includes(next.generateType)) next.generateType = defaults.generateType;
+    const modelOption = info.models.find((model) => model.value === next.model);
+    if (modelOption?.disabledTypes?.includes(next.generateType)) next.generateType = defaults.generateType;
     if (next.resultFormat && !caps.formats.includes(next.resultFormat)) next.resultFormat = defaults.resultFormat;
     if (!caps.pbr) next.enablePbr = false;
     if (next.generateType === 'Geometry') next.enablePbr = false;
-    // 混元 3.1 不支持智能拓扑 / 草图（服务端也会再校验一次）
-    if (info.id === 'hunyuan3d' && next.model === '3.1' && (next.generateType === 'LowPoly' || next.generateType === 'Sketch')) {
-      next.generateType = 'Normal';
-    }
     next.faceCount = Math.min(max, Math.max(min, Math.round(next.faceCount)));
     params.value = next;
   }

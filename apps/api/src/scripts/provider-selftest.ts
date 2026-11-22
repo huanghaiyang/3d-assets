@@ -102,6 +102,22 @@ async function testRegistry(): Promise<void> {
     }
   })());
   check('默认参数来自引擎', providerDefaults('tripo3d').provider === 'tripo3d');
+
+  const hunyuan = getProvider('hunyuan3d').info;
+  check('混元默认模型版本是 3.1', hunyuan.defaults.model === '3.1', hunyuan.defaults.model);
+  check('混元模型版本按新→旧排列', hunyuan.models.map((model) => model.value).join(',') === '3.1,3.0', hunyuan.models);
+  check(
+    '3.1 声明禁用智能拓扑与草图',
+    hunyuan.models[0]?.disabledTypes?.includes('LowPoly') === true &&
+      hunyuan.models[0]?.disabledTypes?.includes('Sketch') === true,
+    hunyuan.models[0],
+  );
+  check('3.0 不限制任何生成类型', hunyuan.models[1]?.disabledTypes?.length === 0, hunyuan.models[1]);
+  check(
+    '只有 3.1 解锁八视图',
+    hunyuan.models[0]?.extendedViews === true && hunyuan.models[1]?.extendedViews === false,
+    hunyuan.models,
+  );
 }
 
 async function testHunyuan(): Promise<void> {
@@ -161,6 +177,11 @@ async function testHunyuan(): Promise<void> {
   check('图生3D 提交成功', imageSubmitted.remoteJobId === 'hy-1');
   const imageBody = lastRequest().body as Record<string, unknown>;
   check('图片走 ImageBase64 且无 Prompt', typeof imageBody.ImageBase64 === 'string' && imageBody.Prompt === undefined, imageBody);
+
+  // 默认版本：不显式指定 model 时提交 3.1
+  await provider.submit(CTX, { ...params, model: provider.info.defaults.model }, TEXT_INPUT);
+  const defaultBody = lastRequest().body as Record<string, unknown>;
+  check('默认版本提交 Model=3.1', defaultBody.Model === '3.1', defaultBody.Model);
 }
 
 async function testTripo(): Promise<void> {
@@ -392,6 +413,19 @@ async function testValidation(): Promise<void> {
 
   const parsed = parseCreateJobBody({ mode: 'text', prompt: '小猫', params: { provider: 'tripo3d' } });
   check('创建任务默认用指定引擎', parsed.params.provider === 'tripo3d' && parsed.provider.info.id === 'tripo3d');
+
+  // 混元版本能力：3.1 只禁用智能拓扑 / 草图，3.0 全都可用
+  const hunyuanDefault = parseParams({ provider: 'hunyuan3d' }, getProvider('hunyuan3d'));
+  check('混元不传 model 时用 3.1', hunyuanDefault.model === '3.1', hunyuanDefault.model);
+  const hy31Normal = parseParams({ provider: 'hunyuan3d', model: '3.1', generateType: 'Normal' }, getProvider('hunyuan3d'));
+  check('3.1 允许 Normal', hy31Normal.model === '3.1' && hy31Normal.generateType === 'Normal', hy31Normal);
+  const hy31Geometry = parseParams({ provider: 'hunyuan3d', model: '3.1', generateType: 'Geometry' }, getProvider('hunyuan3d'));
+  check('3.1 允许白模且强制关闭 PBR', hy31Geometry.generateType === 'Geometry' && hy31Geometry.enablePbr === false, hy31Geometry);
+  const hy30LowPoly = parseParams({ provider: 'hunyuan3d', model: '3.0', generateType: 'LowPoly' }, getProvider('hunyuan3d'));
+  check('3.0 允许智能拓扑', hy30LowPoly.model === '3.0' && hy30LowPoly.generateType === 'LowPoly', hy30LowPoly);
+  expectFail('混元 3.1 不支持 Sketch', () =>
+    parseParams({ provider: 'hunyuan3d', model: '3.1', generateType: 'Sketch' }, getProvider('hunyuan3d')),
+  );
 }
 
 async function testMaterialize(): Promise<void> {

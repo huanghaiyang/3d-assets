@@ -57,9 +57,12 @@ const GENERATE_TYPE_HINTS: Record<GenerateType, string> = {
 
 const generateTypes = computed<GenerateType[]>(() => caps.value.generateTypes);
 
-/** 混元 3.1 不支持智能拓扑 / 草图 */
+/** 当前模型版本不支持的生成类型（由引擎的 models 元数据声明） */
+const activeModel = computed(() => store.providerModels.find((model) => model.value === store.params.model) ?? null);
+
 function typeDisabled(type: GenerateType): boolean {
-  return active.value?.id === 'hunyuan3d' && store.params.model === '3.1' && (type === 'LowPoly' || type === 'Sketch');
+  if (!caps.value.generateTypes.includes(type)) return true;
+  return Boolean(activeModel.value?.disabledTypes?.includes(type));
 }
 
 function setGenerateType(type: GenerateType): void {

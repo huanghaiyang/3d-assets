@@ -34,10 +34,15 @@ const promptMax = computed(() => store.settings?.limits.promptMaxChars ?? 1024);
 const promptOver = computed(() => store.prompt.length > promptMax.value);
 
 const viewTypes = computed<ViewType[]>(() => store.settings?.enums.viewTypes ?? ['left', 'right', 'back']);
-/** 混元 3.1 专属视角提示，其它引擎没有这个限制 */
-const version31Only = computed<ViewType[]>(() => {
+/** 混元 3.1 起的扩展视角（八视图），其它引擎没有这个限制 */
+const restrictedViews = computed<ViewType[]>(() => {
   if (store.params.provider !== 'hunyuan3d') return [];
   return store.settings?.enums.viewTypes31Only ?? [];
+});
+/** 当前选中的模型版本是否解锁扩展视角（由引擎的 models 元数据声明） */
+const extraViewsEnabled = computed(() => {
+  const model = store.providerModels.find((item) => item.value === store.params.model);
+  return Boolean(model?.extendedViews);
 });
 
 const canSubmit = computed(() => store.canSubmit && !promptOver.value);
@@ -131,8 +136,8 @@ function useExample(example: string): void {
           <MultiViewInput
             :model-value="store.views"
             :view-types="viewTypes"
-            :version-31-only="version31Only"
-            :model="store.params.model"
+            :restricted-views="restrictedViews"
+            :extra-views-enabled="extraViewsEnabled"
             @update:model-value="onViewsUpdate"
             @error="onImageError"
           />

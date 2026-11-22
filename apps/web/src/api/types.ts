@@ -35,6 +35,10 @@ export interface ProviderModel {
   value: string;
   label: string;
   hint?: string;
+  /** 该模型不支持的生成类型（界面上禁用） */
+  disabledTypes?: GenerateType[];
+  /** 该模型是否支持引擎的全部扩展视角 */
+  extendedViews?: boolean;
 }
 
 export interface ProviderSummary {

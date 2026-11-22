@@ -19,12 +19,50 @@ import type { GenerateType, PolygonType, ResultFormat, RemoteJobStatus, ViewType
 
 export type { RemoteJobStatus };
 
-/** 混元生3D 模型版本。3.1 不支持 LowPoly / Sketch。 */
-export const MODEL_VERSIONS = ['3.0', '3.1'] as const;
+/**
+ * 混元生3D 模型版本，按「新 → 旧」排列：
+ * 第一项即当前默认版本，界面也按这个顺序展示。
+ */
+export const MODEL_VERSIONS = ['3.1', '3.0'] as const;
 export type ModelVersion = (typeof MODEL_VERSIONS)[number];
 
-/** 3.1 版本才支持的多视角 */
-export const VIEW_TYPES_31_ONLY: readonly ViewType[] = ['top', 'bottom', 'left_front', 'right_front'];
+/** 默认模型版本（线上接口里能力最强的版本） */
+export const DEFAULT_MODEL_VERSION: ModelVersion = '3.1';
+
+/** 版本之间的能力差异：接口按差异裁剪参数，界面据此禁用选项 */
+export interface ModelVersionCapability {
+  version: ModelVersion;
+  label: string;
+  hint: string;
+  /** 是否支持 LowPoly（智能拓扑） */
+  lowPoly: boolean;
+  /** 是否支持 Sketch（草图 / 线稿） */
+  sketch: boolean;
+  /** 该版本额外的多视角（3.1 起开放八视图） */
+  extraViews: readonly ViewType[];
+}
+
+export const MODEL_VERSION_CAPABILITIES: Record<ModelVersion, ModelVersionCapability> = {
+  '3.1': {
+    version: '3.1',
+    label: '3.1',
+    hint: '几何与纹理质量更好，支持八视图；不支持智能拓扑与草图',
+    lowPoly: false,
+    sketch: false,
+    extraViews: ['top', 'bottom', 'left_front', 'right_front'],
+  },
+  '3.0': {
+    version: '3.0',
+    label: '3.0',
+    hint: '支持全部生成类型（含智能拓扑 / 草图），不支持八视图',
+    lowPoly: true,
+    sketch: true,
+    extraViews: [],
+  },
+};
+
+/** 3.1 及之后版本才支持的多视角（前端标注用） */
+export const VIEW_TYPES_31_ONLY: readonly ViewType[] = MODEL_VERSION_CAPABILITIES['3.1'].extraViews;
 
 export interface MultiViewImage {
   ViewType?: ViewType;
