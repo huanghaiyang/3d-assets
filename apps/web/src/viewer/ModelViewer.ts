@@ -16,7 +16,7 @@ import {
   type RenderMode,
   type RenderStyle,
 } from './displayModes';
-import { buildVoxelObject, type VoxelResult } from './voxelizer';
+import { buildVoxelObject, buildVoxelExportGeometry, type VoxelResult } from './voxelizer';
 import {
   applyEnvironment,
   ENVIRONMENT_PRESETS,
@@ -1656,6 +1656,38 @@ export class ModelViewer {
     anchor.download = filename.endsWith('.glb') ? filename : `${filename}.glb`;
     anchor.click();
     URL.revokeObjectURL(url);
+  }
+
+  /**
+   * 把体素预览导出成 GLB：InstancedMesh 导出器不支持，所以先拼成一整块带顶点色的几何。
+   * 返回值给出导出体素数，供 UI 做提示；几何与材质用完即释放。
+   */
+  async exportVoxelGlb(result: VoxelResult, filename: string): Promise<number> {
+    const geometry = buildVoxelExportGeometry(result);
+    const material = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.05,
+      roughness: 0.82,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'voxel-export';
+    try {
+      const exported = await new GLTFExporter().parseAsync(mesh, { binary: true });
+      const blob =
+        exported instanceof ArrayBuffer
+          ? new Blob([exported], { type: 'model/gltf-binary' })
+          : new Blob([JSON.stringify(exported)], { type: 'model/gltf+json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename.endsWith('.glb') ? filename : `${filename}.glb`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      return result.voxelCount;
+    } finally {
+      geometry.dispose();
+      material.dispose();
+    }
   }
 
   setWireframe(on: boolean): void {

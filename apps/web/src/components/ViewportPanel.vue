@@ -5,6 +5,7 @@ import { ModelViewer, ViewerCanceledError, type ManualRigJointInfo, type ManualR
 import { RENDER_MODES as RENDER_MODE_OPTIONS, RENDER_STYLES as RENDER_STYLE_OPTIONS, type RenderMode, type RenderStyle } from '@/viewer/displayModes';
 import type { VoxelResult } from '@/viewer/voxelizer';
 import { ENVIRONMENT_PRESETS, type EnvironmentId, type EnvironmentParams } from '@/viewer/environment';
+import { loadViewerPrefs, saveViewerPrefs } from '@/viewer/viewerPrefs';
 import { MANUAL_MARKERS } from '@/viewer/autorig/manualRig';
 import { pickPreviewTarget } from '@/viewer/assetTarget';
 import { useWorkspaceStore, isActive } from '@/stores/workspace';
@@ -27,16 +28,19 @@ const stats = ref<MeshStats | null>(null);
 const RENDER_MODES = RENDER_MODE_OPTIONS;
 const RENDER_STYLES = RENDER_STYLE_OPTIONS;
 const ENVIRONMENTS = ENVIRONMENT_PRESETS;
-const renderMode = ref<RenderMode>('textured');
-const renderStyle = ref<RenderStyle>('default');
+// 上次的显示偏好（localStorage）；没有记录时就是影棚 + 贴图
+const savedPrefs = loadViewerPrefs();
+const renderMode = ref<RenderMode>(savedPrefs.renderMode);
+const renderStyle = ref<RenderStyle>(savedPrefs.renderStyle);
 const voxelOn = ref(false);
-const voxelResolution = ref(48);
-const voxelKeepColor = ref(true);
+const voxelResolution = ref(savedPrefs.voxelResolution);
+const voxelKeepColor = ref(savedPrefs.voxelKeepColor);
 const voxelBusy = ref(false);
 const voxelInfo = ref<VoxelResult | null>(null);
-const envId = ref<EnvironmentId>('studio');
-const envParams = ref<EnvironmentParams>({ ...ENVIRONMENT_PRESETS[0]!.defaults });
-const displayPanelOpen = ref(false);
+const voxelExporting = ref(false);
+const envId = ref<EnvironmentId>(savedPrefs.environmentId);
+const envParams = ref<EnvironmentParams>({ ...savedPrefs.environmentParams });
+const displayPanelOpen = ref(savedPrefs.panelOpen);
 /** 风格只对贴图/白模生效：法线本身就是数据可视化，线框是纯拓扑 */
 const styleEnabled = computed(() => renderMode.value === 'textured' || renderMode.value === 'clay');
 const currentEnv = computed(() => ENVIRONMENTS.find((item) => item.id === envId.value) ?? ENVIRONMENTS[0]!);
@@ -74,6 +78,23 @@ function applyVoxel(): void {
 function toggleVoxel(): void {
   voxelOn.value = !voxelOn.value;
   applyVoxel();
+}
+
+/** 把当前体素预览导出成 GLB（几何在导出时现拼，导出完立即释放） */
+async function exportVoxels(): Promise<void> {
+  const instance = viewer.value;
+  const info = voxelInfo.value;
+  if (!instance || !info || voxelExporting.value) return;
+  voxelExporting.value = true;
+  try {
+    const base = (job.value?.name ?? 'model').replace(/[\\/:*?"<>|]/g, '_');
+    const count = await instance.exportVoxelGlb(info, `${base}-voxel-${voxelResolution.value}`);
+    store.toast('success', `已导出 ${count.toLocaleString('en-US')} 个体素（GLB）`);
+  } catch (error) {
+    store.toast('error', error instanceof Error ? error.message : '体素导出失败');
+  } finally {
+    voxelExporting.value = false;
+  }
 }
 
 function applyEnvironment(): void {
@@ -421,10 +442,33 @@ const viewKey = computed(() => {
 watch(viewKey, () => void loadAsset(asset.value));
 // 显示模式 / 风格的切换是纯材质替换，不需要重载模型
 watch([renderMode, renderStyle], () => applyRenderMode());
-// 体素参数变了才重建（拖滑杆时等松手也来得及，这里直接跟手重建，200k 面 1–3 秒）
+// 体素参数变了才重建。拖动分辨率滑杆会连续触发，这里防抖 320ms，
+// 否则 20 万面每次 1–3 秒的重算会排队把主线程堵死
+let voxelRebuildTimer = 0;
 watch([voxelResolution, voxelKeepColor], () => {
-  if (voxelOn.value) applyVoxel();
+  window.clearTimeout(voxelRebuildTimer);
+  if (!voxelOn.value) return;
+  voxelRebuildTimer = window.setTimeout(() => {
+    if (voxelOn.value) applyVoxel();
+  }, 320);
 });
+
+// 显示偏好持久化：刷新后保持上次的模式/风格/体素参数/环境与面板展开状态
+watch(
+  [renderMode, renderStyle, voxelResolution, voxelKeepColor, envId, envParams, displayPanelOpen],
+  () => {
+    saveViewerPrefs({
+      renderMode: renderMode.value,
+      renderStyle: renderStyle.value,
+      voxelResolution: voxelResolution.value,
+      voxelKeepColor: voxelKeepColor.value,
+      environmentId: envId.value,
+      environmentParams: { ...envParams.value },
+      panelOpen: displayPanelOpen.value,
+    });
+  },
+  { deep: true },
+);
 
 watch(
   () => store.wireframe,
@@ -457,6 +501,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.clearTimeout(voxelRebuildTimer);
   if (viewer.value) viewer.value.onManualRigChange = null;
   viewer.value?.dispose();
   viewer.value = null;
@@ -965,6 +1010,15 @@ function toggleAnimPlay(): void {
               </template>
               <template v-else>等待生成</template>
             </p>
+            <button
+              class="display-action"
+              type="button"
+              :disabled="!voxelInfo || voxelExporting || voxelBusy"
+              @click="exportVoxels"
+            >
+              <Icon name="download" :size="11" />
+              {{ voxelExporting ? '导出中…' : '导出体素 GLB' }}
+            </button>
           </template>
         </div>
 
@@ -2556,6 +2610,33 @@ function toggleAnimPlay(): void {
 }
 
 .mini-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 体素导出按钮：占满一行，和上面的统计行区分开 */
+.display-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.display-action:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  color: var(--accent-hover);
+}
+
+.display-action:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

@@ -23,6 +23,10 @@ export interface VoxelResult {
   elapsedMs: number;
   /** 因超过实例上限被丢弃的格子数（0 表示没截断） */
   truncated: number;
+  /** 每个体素中心的世界坐标（xyz 连续存放），导出 GLB 时复用，避免重新采样 */
+  cellPositions: Float32Array;
+  /** 每个体素的线性空间颜色（rgb 连续存放） */
+  cellColors: Float32Array;
 }
 
 const MAX_VOXELS = 260_000;
@@ -233,19 +237,26 @@ export function buildVoxelObject(root: THREE.Object3D, params: VoxelParams): Vox
   const matrix = new THREE.Matrix4();
   const instanceColor = new THREE.Color();
   const neutral = new THREE.Color(0xdfe3ea);
+  const cellPositions = new Float32Array(filled.size * 3);
+  const cellColors = new Float32Array(filled.size * 3);
   let cursor = 0;
   for (const [key, cellColor] of filled) {
     const i = key % dims[0];
     const j = (Math.floor(key / dims[0]) % dims[1]);
     const k = Math.floor(key / (dims[0] * dims[1]));
-    matrix.makeTranslation(
-      min.x + (i + 0.5) * voxelSize,
-      min.y + (j + 0.5) * voxelSize,
-      min.z + (k + 0.5) * voxelSize,
-    );
+    const cx = min.x + (i + 0.5) * voxelSize;
+    const cy = min.y + (j + 0.5) * voxelSize;
+    const cz = min.z + (k + 0.5) * voxelSize;
+    matrix.makeTranslation(cx, cy, cz);
     mesh.setMatrixAt(cursor, matrix);
     instanceColor.copy(params.keepColor ? cellColor : neutral);
     mesh.setColorAt(cursor, instanceColor);
+    cellPositions[cursor * 3] = cx;
+    cellPositions[cursor * 3 + 1] = cy;
+    cellPositions[cursor * 3 + 2] = cz;
+    cellColors[cursor * 3] = instanceColor.r;
+    cellColors[cursor * 3 + 1] = instanceColor.g;
+    cellColors[cursor * 3 + 2] = instanceColor.b;
     cursor += 1;
   }
   mesh.instanceMatrix.needsUpdate = true;
@@ -264,7 +275,67 @@ export function buildVoxelObject(root: THREE.Object3D, params: VoxelParams): Vox
     voxelSize,
     elapsedMs: Math.round(performance.now() - started),
     truncated,
+    cellPositions,
+    cellColors,
   };
+}
+
+/** 导出 GLB 时体素数上限：非索引化每个方块 36 顶点，再多就是几百万顶点 */
+const MAX_EXPORT_CELLS = 140_000;
+
+/**
+ * 把体素结果拼成一个可导出的单网格几何：每个方块 36 个非索引顶点，
+ * 顶点色来自采样结果，法线直接沿用 BoxGeometry 模板的逐面法线（保持硬边）。
+ *
+ * @throws 体素数超过 140,000 时拒绝导出，提示先降分辨率
+ */
+export function buildVoxelExportGeometry(result: VoxelResult): THREE.BufferGeometry {
+  const count = result.cellPositions.length / 3;
+  if (count === 0) throw new Error('没有可导出的体素');
+  if (count > MAX_EXPORT_CELLS) {
+    throw new Error(`体素数 ${count.toLocaleString('en-US')} 超过导出上限 ${MAX_EXPORT_CELLS.toLocaleString('en-US')}，请先降低分辨率`);
+  }
+
+  const template = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+  const templatePosition = template.getAttribute('position');
+  const templateNormal = template.getAttribute('normal');
+  const perBox = templatePosition.count;
+  const total = count * perBox;
+
+  const positions = new Float32Array(total * 3);
+  const normals = new Float32Array(total * 3);
+  const colors = new Float32Array(total * 3);
+
+  for (let c = 0; c < count; c += 1) {
+    const cx = result.cellPositions[c * 3]!;
+    const cy = result.cellPositions[c * 3 + 1]!;
+    const cz = result.cellPositions[c * 3 + 2]!;
+    const r = result.cellColors[c * 3]!;
+    const g = result.cellColors[c * 3 + 1]!;
+    const b = result.cellColors[c * 3 + 2]!;
+    const base = c * perBox * 3;
+    for (let v = 0; v < perBox; v += 1) {
+      const offset = base + v * 3;
+      positions[offset] = cx + templatePosition.getX(v) * result.voxelSize;
+      positions[offset + 1] = cy + templatePosition.getY(v) * result.voxelSize;
+      positions[offset + 2] = cz + templatePosition.getZ(v) * result.voxelSize;
+      normals[offset] = templateNormal.getX(v);
+      normals[offset + 1] = templateNormal.getY(v);
+      normals[offset + 2] = templateNormal.getZ(v);
+      colors[offset] = r;
+      colors[offset + 1] = g;
+      colors[offset + 2] = b;
+    }
+  }
+  template.dispose();
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  return geometry;
 }
 
 /** 把 3D 三角形按主法线轴投影到 2D，用重心坐标判断点是否在面内（含边界容差） */
