@@ -164,6 +164,10 @@ export interface Job {
   finishedAt: string | null;
   cancelRequested: boolean;
   remoteFailed: boolean;
+  /** 收藏：素材库筛选「收藏」时命中 */
+  favorite: boolean;
+  /** 锁定：禁止删除，需要先解锁 */
+  locked: boolean;
   asset: Asset | null;
 }
 

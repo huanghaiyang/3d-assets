@@ -12,7 +12,7 @@ import type { FolderScanResponse, Job, PivotMode } from '@/api/types';
 const store = useWorkspaceStore();
 const now = useNow(1000);
 
-type Filter = 'all' | 'active' | 'done' | 'failed';
+type Filter = 'all' | 'favorite' | 'locked' | 'active' | 'done' | 'failed';
 
 const filter = ref<Filter>('all');
 const keyword = ref('');
@@ -22,6 +22,8 @@ const renameInput = ref<HTMLInputElement | null>(null);
 
 const FILTERS: { value: Filter; label: string }[] = [
   { value: 'all', label: '全部' },
+  { value: 'favorite', label: '收藏' },
+  { value: 'locked', label: '锁定' },
   { value: 'active', label: '进行中' },
   { value: 'done', label: '已完成' },
   { value: 'failed', label: '失败' },
@@ -39,7 +41,9 @@ const PHASE_LABEL: Record<Job['phase'], string> = {
 
 const filteredJobs = computed(() => {
   const key = keyword.value.trim().toLowerCase();
-  return store.jobs.filter((job) => {
+  const list = store.jobs.filter((job) => {
+    if (filter.value === 'favorite' && !job.favorite) return false;
+    if (filter.value === 'locked' && !job.locked) return false;
     if (filter.value === 'active' && !isActive(job.phase)) return false;
     if (filter.value === 'done' && job.phase !== 'done') return false;
     if (filter.value === 'failed' && job.phase !== 'failed' && job.phase !== 'canceled') return false;
@@ -50,6 +54,9 @@ const filteredJobs = computed(() => {
       job.params.generateType.toLowerCase().includes(key)
     );
   });
+  // 「全部」里收藏项排前面，其它筛选保持服务端的时间倒序
+  if (filter.value !== 'all') return list;
+  return [...list].sort((a, b) => Number(b.favorite) - Number(a.favorite));
 });
 
 // ===== 分页：素材多起来后不再把 300 张卡片一次性塞进 DOM =====
@@ -90,6 +97,8 @@ watch(pageCount, (count) => {
 
 const counts = computed(() => ({
   all: store.jobs.length,
+  favorite: store.jobs.filter((job) => job.favorite).length,
+  locked: store.jobs.filter((job) => job.locked).length,
   active: store.jobs.filter((job) => isActive(job.phase)).length,
   done: store.jobs.filter((job) => job.phase === 'done').length,
   failed: store.jobs.filter((job) => job.phase === 'failed' || job.phase === 'canceled').length,
@@ -151,6 +160,10 @@ function cancelRename(): void {
 }
 
 async function confirmRemove(job: Job): Promise<void> {
+  if (job.locked) {
+    store.toast('info', '该素材已锁定，先点卡片上的锁图标解锁再删除');
+    return;
+  }
   const ok = await confirmAction({
     title: '删除素材',
     message: `确定删除「${job.name}」？`,
@@ -159,6 +172,26 @@ async function confirmRemove(job: Job): Promise<void> {
   });
   if (!ok) return;
   await store.remove(job.id);
+}
+
+/** 收藏 / 锁定：卡片角标与筛选都读这两个标记 */
+function toggleFavorite(job: Job): void {
+  void store.setJobFlags(job.id, { favorite: !job.favorite });
+}
+
+async function toggleLock(job: Job): Promise<void> {
+  if (!job.locked) {
+    // 加锁前提示一次，避免用户不明白为什么之后删不掉
+    const ok = await confirmAction({
+      title: '锁定素材',
+      message: `锁定「${job.name}」？`,
+      detail: '锁定后删除按钮会被挡住，需要先解锁。',
+      confirmText: '锁定',
+      danger: false,
+    });
+    if (!ok) return;
+  }
+  void store.setJobFlags(job.id, { locked: !job.locked });
 }
 
 // ===== 上传 / 批量上传 =====
@@ -621,6 +654,28 @@ async function applyTransform(): Promise<void> {
             <Icon name="check" :size="10" />
             完成
           </span>
+
+          <!-- 收藏 / 锁定角标：直接可点，不占卡片正文空间 -->
+          <span class="card-flags">
+            <button
+              class="flag-btn"
+              :class="{ on: job.favorite }"
+              type="button"
+              :title="job.favorite ? '取消收藏' : '收藏（在「收藏」筛选中单独查看）'"
+              @click.stop="toggleFavorite(job)"
+            >
+              <Icon name="star" :size="12" :filled="job.favorite" />
+            </button>
+            <button
+              class="flag-btn lock"
+              :class="{ on: job.locked }"
+              type="button"
+              :title="job.locked ? '已锁定，点击解锁' : '锁定（禁止删除）'"
+              @click.stop="toggleLock(job)"
+            >
+              <Icon :name="job.locked ? 'lock' : 'unlock'" :size="12" />
+            </button>
+          </span>
         </div>
 
         <div class="card-body">
@@ -700,7 +755,13 @@ async function applyTransform(): Promise<void> {
           >
             <Icon name="refresh" :size="12" :class="{ spin: store.regeneratingCovers.has(job.id) }" />
           </button>
-          <button class="mini danger" type="button" title="删除" @click.stop="confirmRemove(job)">
+          <button
+            class="mini danger"
+            type="button"
+            :disabled="job.locked"
+            :title="job.locked ? '已锁定，先解锁再删除' : '删除'"
+            @click.stop="confirmRemove(job)"
+          >
             <Icon name="trash" :size="12" />
           </button>
         </div>
@@ -1181,11 +1242,13 @@ async function applyTransform(): Promise<void> {
 
 .filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .filter {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   padding: 3px 7px;
@@ -1194,6 +1257,7 @@ async function applyTransform(): Promise<void> {
   background: transparent;
   color: var(--text-faint);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .filter:hover {
@@ -1412,6 +1476,53 @@ async function applyTransform(): Promise<void> {
 
 .badge-failed {
   color: #fca5a5;
+}
+
+/* 收藏 / 锁定角标：缩略图右下角，hover 卡片才显形，避免平时糊满小图标 */
+.card-flags {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: flex;
+  gap: 3px;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.card:hover .card-flags,
+.card.selected .card-flags {
+  opacity: 1;
+}
+
+.flag-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  background: rgba(16, 17, 22, 0.72);
+  color: var(--text-faint);
+  cursor: pointer;
+  padding: 0;
+}
+
+.flag-btn:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.flag-btn.on {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.flag-btn.lock.on {
+  color: #7dd3fc;
+  border-color: rgba(125, 211, 252, 0.5);
+  background: rgba(125, 211, 252, 0.14);
 }
 
 .card-body {

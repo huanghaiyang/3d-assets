@@ -9,6 +9,22 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { AxisIndicator, snapCameraToAxis, type AxisName, type AxisSign } from './axisIndicator';
 import { installTextureLoaderFallback } from './gltfTextureFallback';
+import {
+  applyRenderMode,
+  disposeMaterials,
+  restoreRenderMode,
+  type RenderMode,
+  type RenderStyle,
+} from './displayModes';
+import { buildVoxelObject, type VoxelResult } from './voxelizer';
+import {
+  applyEnvironment,
+  ENVIRONMENT_PRESETS,
+  findPreset,
+  WeatherLayer,
+  type EnvironmentId,
+  type EnvironmentParams,
+} from './environment';
 import { NodeHighlighter, type SceneNode } from './sceneNodes';
 import {
   autoRigHumanoid,
@@ -151,6 +167,23 @@ export class ModelViewer {
   private wireframeOn = false;
   private gridOn = true;
 
+  // ===== 显示模式 / 风格 / 体素 / 环境 =====
+  private renderMode: RenderMode = 'textured';
+  private renderStyle: RenderStyle = 'default';
+  /** 本次显示模式新建的材质，换下一套时统一释放 */
+  private generatedMaterials: THREE.Material[] = [];
+  private voxelOn = false;
+  private voxelResolution = 48;
+  private voxelKeepColor = true;
+  private voxelGroup: THREE.Group | null = null;
+  private voxelStats: VoxelResult | null = null;
+  private environmentId: EnvironmentId = 'studio';
+  private environmentParams: EnvironmentParams = { intensity: 1, fog: 0.2, particles: 0 };
+  private readonly hemisphereLight: THREE.HemisphereLight;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly weather: WeatherLayer;
+
   // ===== 自动绑骨（T-pose 人形） =====
   /** 骨骼可视化助手；挂在场景而不是 modelRoot 上，避免被 GLTF 导出带出去 */
   private skeletonHelper: THREE.SkeletonHelper | null = null;
@@ -261,9 +294,11 @@ export class ModelViewer {
 
     // 光照：半球环境光 + 主光 + 补光，尽量还原 Tripo 的柔和工作台观感
     const hemisphere = new THREE.HemisphereLight(0xffffff, 0x404652, 1.15);
+    this.hemisphereLight = hemisphere;
     this.scene.add(hemisphere);
 
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.1);
+    this.keyLight = keyLight;
     keyLight.position.set(4, 6.5, 4.5);
     keyLight.castShadow = true;
     // 1024 对单个模型的接触阴影已经足够，2048 的填充率是它的 4 倍
@@ -278,6 +313,7 @@ export class ModelViewer {
     this.scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight(0xbcd0ff, 0.75);
+    this.rimLight = rimLight;
     rimLight.position.set(-5, 3, -5);
     this.scene.add(rimLight);
 
@@ -309,6 +345,9 @@ export class ModelViewer {
     this.shadowPlane.position.y = -0.001;
     this.shadowPlane.receiveShadow = true;
     this.scene.add(this.shadowPlane);
+
+    // 天气粒子层（雨 / 雪 / 尘），默认不渲任何东西
+    this.weather = new WeatherLayer(this.scene);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -342,6 +381,12 @@ export class ModelViewer {
       this.rigMixer.update(delta);
       // 蒙皮网格每帧都在形变，阴影贴图也要跟着重算
       this.renderer.shadowMap.needsUpdate = true;
+      this.renderRequested = true;
+    }
+
+    // 天气粒子（雨 / 雪 / 尘）在动：只要这层有内容就逐帧推进并重绘
+    if (this.weather.isVisible) {
+      this.weather.update(delta, now / 1000);
       this.renderRequested = true;
     }
 
@@ -420,7 +465,10 @@ export class ModelViewer {
     // 节点树：展示模型的对象层级，并支持点击高亮
     if (!this.nodeHighlighter) this.nodeHighlighter = new NodeHighlighter(this.scene);
     this.sceneTree = this.nodeHighlighter.reset(root);
-    this.applyWireframeState();
+    // 新模型要按当前显示模式重写材质；之前开的体素是按旧模型采样的，一起重建
+    this.removeVoxel();
+    if (this.voxelOn) this.setVoxel(true);
+    else this.applyDisplay();
     this.frameCamera(size.y * scale);
     // 新模型可能换了尺寸/位置，阴影贴图必须重算
     this.invalidateShadows();
@@ -544,7 +592,17 @@ export class ModelViewer {
       disposeObject(this.wireOverlay);
       this.wireOverlay = null;
     }
+    if (this.voxelGroup && this.modelRoot) {
+      this.scene.remove(this.voxelGroup);
+      disposeObject(this.voxelGroup);
+    }
+    this.voxelGroup = null;
+    this.voxelStats = null;
     if (this.modelRoot) {
+      // 先把材质还原成原始对象，disposeObject 才不会把生成材质和原材质混在一起释放两遍
+      restoreRenderMode(this.modelRoot);
+      disposeMaterials(this.generatedMaterials);
+      this.generatedMaterials = [];
       this.scene.remove(this.modelRoot);
       disposeObject(this.modelRoot);
       this.modelRoot = null;
@@ -552,6 +610,114 @@ export class ModelViewer {
     this.stats = null;
     this.rigged = false;
     this.invalidateShadows();
+  }
+
+  // ===== 显示模式 / 风格 / 体素 / 环境 =====
+
+  /** 当前显示模式与风格 */
+  get displayState(): { mode: RenderMode; style: RenderStyle; voxel: VoxelResult | null } {
+    return { mode: this.renderMode, style: this.renderStyle, voxel: this.voxelStats };
+  }
+
+  /** 切换显示模式 / 风格（贴图与白模才吃风格，法线与线框固定） */
+  setRenderMode(mode: RenderMode, style: RenderStyle): void {
+    this.renderMode = mode;
+    this.renderStyle = style;
+    this.applyDisplay();
+  }
+
+  /** 打开 / 关闭体素显示，并在需要时按当前分辨率重建 */
+  setVoxel(on: boolean, resolution = this.voxelResolution, keepColor = this.voxelKeepColor): VoxelResult | null {
+    const resolutionChanged = resolution !== this.voxelResolution || keepColor !== this.voxelKeepColor;
+    this.voxelOn = on;
+    this.voxelResolution = resolution;
+    this.voxelKeepColor = keepColor;
+
+    if (!on) {
+      this.removeVoxel();
+      this.applyDisplay();
+      return null;
+    }
+    if (this.voxelStats && !resolutionChanged) {
+      this.applyDisplay();
+      return this.voxelStats;
+    }
+    this.removeVoxel();
+    if (!this.modelRoot) return null;
+    // 体素取色要读原贴图，所以先把当前模式/风格生成的材质还原掉
+    disposeMaterials(this.generatedMaterials);
+    this.generatedMaterials = [];
+    restoreRenderMode(this.modelRoot);
+    const result = buildVoxelObject(this.modelRoot, { resolution, keepColor });
+    this.voxelStats = result;
+    if (result) {
+      this.scene.add(result.group);
+      this.voxelGroup = result.group;
+      this.invalidateShadows();
+    }
+    this.applyDisplay();
+    return result;
+  }
+
+  private removeVoxel(): void {
+    if (this.voxelGroup) {
+      this.scene.remove(this.voxelGroup);
+      disposeObject(this.voxelGroup);
+      this.voxelGroup = null;
+    }
+    this.voxelStats = null;
+  }
+
+  /** 按当前模式/风格重写材质，或切到体素预览 */
+  private applyDisplay(): void {
+    if (!this.modelRoot) return;
+
+    if (this.voxelOn && this.voxelStats) {
+      // 体素模式：隐藏原网格，只显示方块；节点高亮/绑骨交互保持在原模型上
+      this.modelRoot.visible = false;
+      this.requestRender();
+      return;
+    }
+
+    this.modelRoot.visible = true;
+    disposeMaterials(this.generatedMaterials);
+    this.generatedMaterials = [];
+    applyRenderMode(this.modelRoot, this.renderMode, this.renderStyle, this.generatedMaterials);
+    // 线框叠加层与材质 wireframe 的既有逻辑保持，模式为「线框」时不再额外叠加
+    this.applyWireframeState();
+    this.invalidateShadows();
+    this.requestRender();
+  }
+
+  /** 切换环境预设 / 参数（光照强度、雾浓度、颗粒密度） */
+  setEnvironment(id: EnvironmentId, params?: Partial<EnvironmentParams>): void {
+    this.environmentId = id;
+    // 参数以「该预设的默认值 + 显式覆盖」为准，不继承上一个环境的滑杆位置
+    this.environmentParams = { ...findPreset(id).defaults, ...params };
+
+    applyEnvironment(
+      {
+        scene: this.scene,
+        grid: this.grid,
+        shadowPlane: this.shadowPlane,
+        hemisphere: this.hemisphereLight,
+        keyLight: this.keyLight,
+        rimLight: this.rimLight,
+        weather: this.weather,
+      },
+      this.environmentId,
+      this.environmentParams,
+    );
+    this.invalidateShadows();
+  }
+
+  get currentEnvironment(): { id: EnvironmentId; params: EnvironmentParams } {
+    return { id: this.environmentId, params: { ...this.environmentParams } };
+  }
+
+  /** 预设列表（面板直接用这份数据渲染按钮） */
+  static get environmentPresets() {
+    return ENVIRONMENT_PRESETS;
   }
 
   // ===== 自动绑骨 =====

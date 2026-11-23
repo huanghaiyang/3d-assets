@@ -193,6 +193,9 @@ function normalize(raw: Partial<PersistedState>): PersistedState {
         origin: job.origin === 'uploaded' ? 'uploaded' : 'generated',
         cancelRequested: Boolean(job.cancelRequested),
         remoteFailed: Boolean(job.remoteFailed),
+        // 旧任务没这两个标记，补成未收藏 / 未锁定
+        favorite: Boolean(job.favorite),
+        locked: Boolean(job.locked),
         asset: job.asset ?? null,
         // 旧任务没有 provider / providerMeta 字段
         params: {

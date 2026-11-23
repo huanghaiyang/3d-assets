@@ -194,6 +194,10 @@ export interface Job {
   cancelRequested: boolean;
   /** 远端明确判定任务失败 → 重试需要重新提交（会再次计费） */
   remoteFailed: boolean;
+  /** 收藏：素材库里靠前并可单独筛选 */
+  favorite: boolean;
+  /** 锁定：禁止删除（素材可能已经交付或还在用），需要先解锁 */
+  locked: boolean;
   asset: Asset | null;
 }
 

@@ -2,6 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import Icon from './ui/Icon.vue';
 import { ModelViewer, ViewerCanceledError, type ManualRigJointInfo, type ManualRigSnapshot, type MeshStats } from '@/viewer/ModelViewer';
+import { RENDER_MODES as RENDER_MODE_OPTIONS, RENDER_STYLES as RENDER_STYLE_OPTIONS, type RenderMode, type RenderStyle } from '@/viewer/displayModes';
+import type { VoxelResult } from '@/viewer/voxelizer';
+import { ENVIRONMENT_PRESETS, type EnvironmentId, type EnvironmentParams } from '@/viewer/environment';
 import { MANUAL_MARKERS } from '@/viewer/autorig/manualRig';
 import { pickPreviewTarget } from '@/viewer/assetTarget';
 import { useWorkspaceStore, isActive } from '@/stores/workspace';
@@ -19,6 +22,76 @@ const viewer = shallowRef<ModelViewer | null>(null);
 const loading = ref(false);
 const loadError = ref<string | null>(null);
 const stats = ref<MeshStats | null>(null);
+
+// ===== 显示模式 / 风格 / 体素 / 环境 =====
+const RENDER_MODES = RENDER_MODE_OPTIONS;
+const RENDER_STYLES = RENDER_STYLE_OPTIONS;
+const ENVIRONMENTS = ENVIRONMENT_PRESETS;
+const renderMode = ref<RenderMode>('textured');
+const renderStyle = ref<RenderStyle>('default');
+const voxelOn = ref(false);
+const voxelResolution = ref(48);
+const voxelKeepColor = ref(true);
+const voxelBusy = ref(false);
+const voxelInfo = ref<VoxelResult | null>(null);
+const envId = ref<EnvironmentId>('studio');
+const envParams = ref<EnvironmentParams>({ ...ENVIRONMENT_PRESETS[0]!.defaults });
+const displayPanelOpen = ref(false);
+/** 风格只对贴图/白模生效：法线本身就是数据可视化，线框是纯拓扑 */
+const styleEnabled = computed(() => renderMode.value === 'textured' || renderMode.value === 'clay');
+const currentEnv = computed(() => ENVIRONMENTS.find((item) => item.id === envId.value) ?? ENVIRONMENTS[0]!);
+
+function applyRenderMode(): void {
+  viewer.value?.setRenderMode(renderMode.value, styleEnabled.value ? renderStyle.value : 'default');
+}
+
+function applyVoxel(): void {
+  const instance = viewer.value;
+  if (!instance) return;
+  if (!voxelOn.value) {
+    instance.setVoxel(false);
+    voxelInfo.value = null;
+    return;
+  }
+  // 体素采样是同步 CPU 计算（200k 面约 1–3 秒），留一帧让「计算中」先画出来
+  voxelBusy.value = true;
+  window.setTimeout(() => {
+    try {
+      const result = voxelOn.value
+        ? instance.setVoxel(true, voxelResolution.value, voxelKeepColor.value)
+        : null;
+      voxelInfo.value = result;
+      if (!result) {
+        voxelOn.value = false;
+        store.toast('error', '当前模型不支持体素化（蒙皮网格或空几何）');
+      }
+    } finally {
+      voxelBusy.value = false;
+    }
+  }, 40);
+}
+
+function toggleVoxel(): void {
+  voxelOn.value = !voxelOn.value;
+  applyVoxel();
+}
+
+function applyEnvironment(): void {
+  viewer.value?.setEnvironment(envId.value, { ...envParams.value });
+}
+
+function selectEnvironment(id: EnvironmentId): void {
+  envId.value = id;
+  const preset = ENVIRONMENTS.find((item) => item.id === id) ?? ENVIRONMENTS[0]!;
+  // 换预设时滑杆回到该预设的默认值，避免上一个环境的雾浓度/颗粒数串过来
+  envParams.value = { ...preset.defaults };
+  applyEnvironment();
+}
+
+function resetEnvironmentParams(): void {
+  envParams.value = { ...currentEnv.value.defaults };
+  applyEnvironment();
+}
 
 // ===== 自动绑骨（人形 T-pose） =====
 /** 当前模型是否自带骨架（已含骨架的模型隐藏绑骨按钮，只保留骨骼显示开关） */
@@ -318,6 +391,9 @@ async function loadAsset(target: Asset | null): Promise<void> {
     instance.setWireframe(store.wireframe);
     instance.setGrid(store.showGrid);
     instance.setAutoRotate(store.autoRotate);
+    // 新模型沿用当前显示模式/风格与环境；体素在打开状态时由 viewer.load 内部按新几何重建
+    instance.setRenderMode(renderMode.value, styleEnabled.value ? renderStyle.value : 'default');
+    voxelInfo.value = voxelOn.value ? instance.setVoxel(true, voxelResolution.value, voxelKeepColor.value) : null;
     hasSkeleton.value = instance.hasSkeleton;
     rigged.value = instance.isRigged;
     // 回填节点树，并按当前选择恢复高亮
@@ -343,6 +419,13 @@ const viewKey = computed(() => {
 });
 
 watch(viewKey, () => void loadAsset(asset.value));
+// 显示模式 / 风格的切换是纯材质替换，不需要重载模型
+watch([renderMode, renderStyle], () => applyRenderMode());
+// 体素参数变了才重建（拖滑杆时等松手也来得及，这里直接跟手重建，200k 面 1–3 秒）
+watch([voxelResolution, voxelKeepColor], () => {
+  if (voxelOn.value) applyVoxel();
+});
+
 watch(
   () => store.wireframe,
   (value) => viewer.value?.setWireframe(value),
@@ -366,6 +449,9 @@ onMounted(() => {
   if (containerRef.value) {
     viewer.value = new ModelViewer(containerRef.value);
     viewer.value.onManualRigChange = onManualRigChange;
+    // 初始化环境与显示模式：影棚默认，和以前的观感一致
+    viewer.value.setEnvironment(envId.value, { ...envParams.value });
+    viewer.value.setRenderMode(renderMode.value, renderStyle.value);
     void loadAsset(asset.value);
   }
 });
@@ -708,30 +794,30 @@ function toggleAnimPlay(): void {
         class="tool"
         :class="{ active: store.wireframe }"
         type="button"
-        title="线框叠加"
+        title="线框叠加（保留表面，同时勾出拓扑）"
         :disabled="!stats"
         @click="store.wireframe = !store.wireframe"
       >
-        <Icon name="grid" :size="15" />
+        <Icon name="meshWire" :size="15" />
       </button>
       <button
         class="tool"
         :class="{ active: store.showGrid }"
         type="button"
-        title="显示网格地面"
+        title="显示网格地面（同时开关接触阴影）"
         @click="store.showGrid = !store.showGrid"
       >
-        <Icon name="layers" :size="15" />
+        <Icon name="groundGrid" :size="15" />
       </button>
       <button
         class="tool"
         :class="{ active: store.autoRotate }"
         type="button"
-        title="自动旋转"
+        title="自动旋转（镜头绕模型环绕）"
         :disabled="!stats"
         @click="store.autoRotate = !store.autoRotate"
       >
-        <Icon name="rotate" :size="15" />
+        <Icon name="orbit" :size="15" />
       </button>
       <button class="tool" type="button" title="重置视角" :disabled="!stats" @click="viewer?.resetView()">
         <Icon name="refresh" :size="15" />
@@ -793,6 +879,147 @@ function toggleAnimPlay(): void {
           <Icon name="download" :size="15" />
         </button>
       </template>
+    </div>
+
+    <!-- 左下：显示与外观（模式 / 风格 / 体素 / 环境） -->
+    <div class="overlay overlay-display">
+      <button class="display-head" type="button" @click="displayPanelOpen = !displayPanelOpen">
+        <Icon name="palette" :size="13" />
+        <span>显示与外观</span>
+        <span class="display-sum">
+          {{ RENDER_MODES.find((item) => item.value === renderMode)?.label }}
+          <template v-if="styleEnabled && renderStyle !== 'default'">
+            · {{ RENDER_STYLES.find((item) => item.value === renderStyle)?.label }}
+          </template>
+          <template v-if="voxelOn"> · 体素</template>
+        </span>
+        <Icon :name="displayPanelOpen ? 'chevron' : 'chevronRight'" :size="12" />
+      </button>
+
+      <div v-if="displayPanelOpen" class="display-body">
+        <div class="display-group">
+          <span class="display-label">模式</span>
+          <div class="chips">
+            <button
+              v-for="mode in RENDER_MODES"
+              :key="mode.value"
+              class="chip-btn"
+              :class="{ active: renderMode === mode.value }"
+              type="button"
+              :title="mode.hint"
+              :disabled="!stats"
+              @click="renderMode = mode.value"
+            >
+              {{ mode.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="display-group" :class="{ muted: !styleEnabled }">
+          <span class="display-label">风格</span>
+          <div class="chips">
+            <button
+              v-for="style in RENDER_STYLES"
+              :key="style.value"
+              class="chip-btn"
+              :class="{ active: renderStyle === style.value && styleEnabled }"
+              type="button"
+              :title="style.hint"
+              :disabled="!stats || !styleEnabled"
+              @click="renderStyle = style.value"
+            >
+              {{ style.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="display-group">
+          <div class="display-label-row">
+            <span class="display-label">体素</span>
+            <button
+              class="mini-toggle"
+              :class="{ active: voxelOn }"
+              type="button"
+              :disabled="!stats || voxelBusy"
+              @click="toggleVoxel"
+            >
+              <Icon name="voxel" :size="11" />
+              {{ voxelOn ? '关闭' : '开启' }}
+            </button>
+          </div>
+          <template v-if="voxelOn">
+            <label class="display-slider">
+              <span>分辨率</span>
+              <input v-model.number="voxelResolution" type="range" min="16" max="96" step="4" :disabled="voxelBusy" />
+              <span class="mono">{{ voxelResolution }}</span>
+            </label>
+            <label class="display-check">
+              <input v-model="voxelKeepColor" type="checkbox" :disabled="voxelBusy" />
+              保留原始配色
+            </label>
+            <p class="display-hint mono">
+              <template v-if="voxelBusy">体素化计算中…</template>
+              <template v-else-if="voxelInfo">
+                {{ voxelInfo.voxelCount.toLocaleString('en-US') }} 体素 · {{ voxelInfo.grid.join('×') }} 格 ·
+                {{ voxelInfo.elapsedMs }}ms<template v-if="voxelInfo.truncated"> · 已截断</template>
+              </template>
+              <template v-else>等待生成</template>
+            </p>
+          </template>
+        </div>
+
+        <div class="display-group">
+          <div class="display-label-row">
+            <span class="display-label">环境</span>
+            <button class="mini-toggle" type="button" :disabled="!stats" @click="resetEnvironmentParams">重置参数</button>
+          </div>
+          <div class="env-chips">
+            <button
+              v-for="env in ENVIRONMENTS"
+              :key="env.id"
+              class="chip-btn env"
+              :class="{ active: envId === env.id }"
+              type="button"
+              :title="env.hint"
+              @click="selectEnvironment(env.id)"
+            >
+              {{ env.label }}
+            </button>
+          </div>
+          <p class="display-hint">{{ currentEnv.hint }}</p>
+
+          <label class="display-slider">
+            <span>光照</span>
+            <input
+              v-model.number="envParams.intensity"
+              type="range"
+              min="0.2"
+              max="3"
+              step="0.05"
+              @input="applyEnvironment"
+            />
+            <span class="mono">{{ envParams.intensity.toFixed(2) }}</span>
+          </label>
+          <label class="display-slider">
+            <span>雾</span>
+            <input v-model.number="envParams.fog" type="range" min="0" max="1" step="0.05" @input="applyEnvironment" />
+            <span class="mono">{{ envParams.fog.toFixed(2) }}</span>
+          </label>
+          <label class="display-slider" :class="{ muted: !currentEnv.weather }">
+            <span>颗粒</span>
+            <input
+              v-model.number="envParams.particles"
+              type="range"
+              min="0"
+              max="1200"
+              step="50"
+              :disabled="!currentEnv.weather"
+              @input="applyEnvironment"
+            />
+            <span class="mono">{{ currentEnv.weather ? envParams.particles : '—' }}</span>
+          </label>
+        </div>
+      </div>
     </div>
 
     <!-- 生成中 / 失败提示 -->
@@ -2190,5 +2417,196 @@ function toggleAnimPlay(): void {
 .anim-tip {
   font-size: 11px;
   color: var(--text-faint);
+}
+
+/* ===== 左下：显示与外观面板 ===== */
+.overlay-display {
+  left: 12px;
+  bottom: 12px;
+  width: 252px;
+  max-height: calc(100% - 96px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(22, 23, 27, 0.82);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+}
+
+.display-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.display-head:hover {
+  background: var(--bg-hover);
+}
+
+.display-sum {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.display-body {
+  padding: 2px 10px 10px;
+  overflow-y: auto;
+}
+
+.display-group {
+  padding: 7px 0 5px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.07);
+}
+
+.display-group:first-child {
+  border-top: none;
+}
+
+.display-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.display-label {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.chip-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.chip-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.chip-btn.active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+
+.chip-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.env-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.chip-btn.env {
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.mini-toggle.active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.mini-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.display-slider {
+  display: grid;
+  grid-template-columns: 34px 1fr 34px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.display-slider input[type='range'] {
+  width: 100%;
+  height: 3px;
+  accent-color: var(--accent);
+}
+
+.display-slider .mono {
+  text-align: right;
+  color: var(--text);
+  font-size: 10px;
+}
+
+.display-slider.muted {
+  opacity: 0.45;
+}
+
+.display-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.display-check input {
+  accent-color: var(--accent);
+}
+
+.display-hint {
+  margin: 5px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.display-group.muted .display-label {
+  opacity: 0.5;
 }
 </style>

@@ -105,6 +105,9 @@ export const api = {
   deleteJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   renameJob: (id: string, name: string) =>
     request<Job>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  /** 收藏 / 锁定是独立的标记位，只传要改的那个 */
+  setJobFlags: (id: string, flags: { favorite?: boolean; locked?: boolean }) =>
+    request<Job>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(flags) }),
   uploadThumbnail: (id: string, dataUrl: string) =>
     request<{ ok: boolean; thumbnailUrl?: string; skipped?: boolean }>(`/api/jobs/${id}/thumbnail`, {
       method: 'POST',

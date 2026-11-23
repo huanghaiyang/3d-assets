@@ -401,6 +401,8 @@ async function buildAsset(
     finishedAt: now,
     cancelRequested: false,
     remoteFailed: false,
+    favorite: false,
+    locked: false,
     asset,
   };
 

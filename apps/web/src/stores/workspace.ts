@@ -913,6 +913,27 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /** 收藏 / 锁定：服务端确认后原地替换那一项，避免整表刷新 */
+  async function setJobFlags(jobId: string, flags: { favorite?: boolean; locked?: boolean }): Promise<void> {
+    const index = jobs.value.findIndex((job) => job.id === jobId);
+    const previous = index >= 0 ? jobs.value[index] : null;
+    // 乐观更新：按钮立即变色，失败再回滚
+    if (previous) jobs.value[index] = { ...previous, ...flags };
+    try {
+      const updated = await api.setJobFlags(jobId, flags);
+      const current = jobs.value.findIndex((job) => job.id === jobId);
+      if (current >= 0) jobs.value[current] = updated;
+      if (flags.locked === true) toast('info', '已锁定，删除前需要先解锁');
+      if (flags.locked === false) toast('info', '已解锁');
+    } catch (err) {
+      if (previous) {
+        const current = jobs.value.findIndex((job) => job.id === jobId);
+        if (current >= 0) jobs.value[current] = previous;
+      }
+      toast('error', err instanceof Error ? err.message : '标记失败');
+    }
+  }
+
   async function saveApiKey(key: string, provider?: ProviderId): Promise<void> {
     settings.value = await api.saveApiKey(provider ?? params.value.provider, key);
     toast('success', 'API Key 已保存');
@@ -1033,6 +1054,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     cancel,
     remove,
     rename,
+    setJobFlags,
     saveApiKey,
     clearApiKey,
     saveBaseUrl,

@@ -181,6 +181,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
       finishedAt: null,
       cancelRequested: false,
       remoteFailed: false,
+      favorite: false,
+      locked: false,
       asset: null,
     };
 
@@ -209,6 +211,10 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
     if (isActivePhase(job.phase)) {
       return reply.code(409).send({ error: '任务进行中，请先取消再删除' });
     }
+    // 锁定的素材禁止删除（可能已经交付或仍在被别处引用），必须先在卡片上解锁
+    if (job.locked) {
+      return reply.code(409).send({ error: '该素材已锁定，请先解锁再删除' });
+    }
     await workspace.mutate((state) => {
       state.jobs = state.jobs.filter((item) => item.id !== id);
     });
@@ -218,9 +224,13 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
 
   app.patch('/api/jobs/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = (request.body ?? {}) as { name?: unknown; params?: unknown };
+    const body = (request.body ?? {}) as { name?: unknown; params?: unknown; favorite?: unknown; locked?: unknown };
     const job = workspace.findJob(id);
     if (!job) return reply.code(404).send({ error: '任务不存在' });
+
+    // 收藏 / 锁定是纯标记位，任何时候都能改（包括生成中的任务）
+    const nextFavorite = typeof body.favorite === 'boolean' ? body.favorite : undefined;
+    const nextLocked = typeof body.locked === 'boolean' ? body.locked : undefined;
 
     let nextName: string | undefined;
     if (typeof body.name === 'string') {
@@ -254,6 +264,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
         if (target.asset) target.asset.name = nextName;
       }
       if (nextParams) target.params = nextParams;
+      if (nextFavorite !== undefined) target.favorite = nextFavorite;
+      if (nextLocked !== undefined) target.locked = nextLocked;
       target.updatedAt = new Date().toISOString();
     });
     return workspace.findJob(id);
