@@ -8,6 +8,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { AxisIndicator, snapCameraToAxis, type AxisName, type AxisSign } from './axisIndicator';
+import { installTextureLoaderFallback } from './gltfTextureFallback';
 import { NodeHighlighter, type SceneNode } from './sceneNodes';
 import {
   autoRigHumanoid,
@@ -453,6 +454,7 @@ export class ModelViewer {
       case 'glb':
       case 'gltf': {
         const loader = new GLTFLoader();
+        installTextureLoaderFallback(loader);
         const gltf = await loader.loadAsync(target.url);
         return gltf.scene ?? gltf.scenes[0]!;
       }
