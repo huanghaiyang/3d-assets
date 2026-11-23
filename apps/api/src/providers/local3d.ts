@@ -158,6 +158,8 @@ export const local3dProvider: GenerationProvider = {
         octree: preset.octree,
         chunks: preset.chunks,
         steps: preset.steps,
+        // 6GB 卡实测：加载 DIT 时可用显存低于 ~2.4GB 会直接 CUDA 崩溃，先拦住
+        minFreeVramMb: 2_400,
       });
     } catch (err) {
       throw new ProviderError(`无法提交本地推理：${(err as Error).message}`, 'LocalSubmitFailed');

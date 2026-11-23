@@ -10,7 +10,7 @@
  *   LOCAL3D_PYTHON  Python 解释器（默认 D:\hunyuan3d\env\python.exe）
  *   LOCAL3D_SCRIPT  推理脚本（默认 D:\hunyuan3d\run_shape.py）
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -36,6 +36,8 @@ export interface LocalRunOptions {
   octree: number;
   chunks: number;
   steps: number;
+  /** 启动前的可用显存下限（MB）；低于它就提前失败，避免 CUDA 崩溃后只剩一行 exit 3221225477 */
+  minFreeVramMb?: number;
 }
 
 export interface LocalRunSnapshot {
@@ -125,6 +127,25 @@ function pump(): void {
   }
   activeId = next;
   run.startedAt = Date.now();
+
+  // 显存预检：6GB 卡在桌面程序（浏览器 / IDE / 桌面合成）吃掉两三 GB 后，
+  // 加载 DIT 权重会直接 CUDA 崩溃（exit 3221225477 / 0xC0000005），日志里只会停在「载入模型」。
+  // 与其让用户白等一分钟，不如立刻给出能动手的提示。
+  const minFreeVramMb = run.options.minFreeVramMb ?? 0;
+  if (minFreeVramMb > 0) {
+    const free = queryGpuFreeMbSync();
+    if (free !== null && free < minFreeVramMb) {
+      run.error =
+        `显存不足：当前可用 ${free} MB，本地推理至少需要 ${minFreeVramMb} MB。` +
+        '请先关闭占用显卡的程序（浏览器、IDE、游戏、聊天客户端）再重试。';
+      run.exitCode = -1;
+      run.finishedAt = Date.now();
+      activeId = null;
+      log.warn(`本地推理跳过 ${run.id}：可用显存 ${free} MB 低于 ${minFreeVramMb} MB`);
+      pump();
+      return;
+    }
+  }
 
   const python = local3dPython();
   const script = local3dScript();
@@ -216,7 +237,9 @@ export async function queryLocalRun(jobId: string): Promise<LocalRunSnapshot> {
       state: 'failed',
       progress: 0,
       outPath: null,
-      error: run.error ?? `本地推理失败（exit ${run.exitCode}）：\n${(await tailLog(run.logPath, 1200)).trim()}`,
+      error:
+        run.error ??
+        `${describeLocalExitCode(run.exitCode) ?? `本地推理失败（exit ${run.exitCode}）`}\n${(await tailLog(run.logPath, 1200)).trim()}`,
     };
   }
 
@@ -359,4 +382,38 @@ async function exists(file: string): Promise<boolean> {
     .access(file)
     .then(() => true)
     .catch(() => false);
+}
+
+/** 同步读一次 nvidia-smi 的可用显存（MB）；读不到返回 null，不影响主流程 */
+export function queryGpuFreeMbSync(): number | null {
+  if (process.platform !== 'win32') return null;
+  try {
+    const out = execFileSync(
+      'nvidia-smi',
+      ['--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits'],
+      { encoding: 'utf8', timeout: 5_000, windowsHide: true },
+    );
+    const line = out
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .find(Boolean);
+    if (!line) return null;
+    const [total, free] = line.split(',').map((item) => Number(item.trim()));
+    if (!Number.isFinite(total) || !Number.isFinite(free)) return null;
+    return Math.round(free);
+  } catch {
+    return null;
+  }
+}
+
+/** 把 Windows 的 CUDA 崩溃退出码翻译成用户能懂的话 */
+export function describeLocalExitCode(code: number): string | null {
+  // 0xC0000005 访问冲突：6GB 卡上基本都是显存被桌面程序挤爆，CUDA 内核直接崩
+  if (code === 3221225477 || code === -1073741819) {
+    return '显卡崩溃（0xC0000005 / 显存不足）：本地推理启动时显卡内存不够用。请关闭浏览器、IDE、游戏等占用显卡的程序后重试。';
+  }
+  if (code === 3221226505) {
+    return '显卡驱动重置（0xC0000409）：推理进程被系统终止，请重试。';
+  }
+  return null;
 }
