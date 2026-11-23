@@ -274,3 +274,40 @@ export interface BatchTransformResponse {
   }>;
   skipped: Array<{ id: string; name: string; reason: string }>;
 }
+
+/** 顶栏硬件监控条的数据（/api/system/stats） */
+export interface SystemStats {
+  ts: number;
+  cpu: {
+    /** 0-100 */
+    usage: number;
+    cores: number;
+    model: string;
+    load1: number;
+  };
+  memory: {
+    usedBytes: number;
+    totalBytes: number;
+    /** 0-100 */
+    usage: number;
+  };
+  gpu: {
+    name: string;
+    /** 0-100 */
+    utilization: number;
+    memUsedMb: number;
+    memTotalMb: number;
+    /** 0-100 */
+    memUsage: number;
+    temperatureC: number | null;
+    powerW: number | null;
+    fanPercent: number | null;
+  } | null;
+  disk: {
+    mount: string;
+    freeBytes: number;
+    totalBytes: number;
+    /** 0-100 */
+    usage: number;
+  } | null;
+}

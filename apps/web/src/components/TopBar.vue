@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import Icon from './ui/Icon.vue';
+import SystemMonitor from './SystemMonitor.vue';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 defineProps<{ settingsOpen: boolean; page: 'workbench' | 'animations' | 'stage' | 'strips' }>();
@@ -70,6 +71,9 @@ const keyLabel = computed(() => {
     </nav>
 
     <div class="right">
+      <!-- 硬件实时占用：GPU / CPU / 内存，点开看细节与折线 -->
+      <SystemMonitor />
+
       <span class="chip chip-info" title="本地任务队列并发情况">
         <Icon name="layers" :size="11" />
         并发 {{ store.queue.active }}/{{ store.queue.maxConcurrency }}
@@ -113,8 +117,13 @@ const keyLabel = computed(() => {
 
 .brand {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
+}
+
+.brand-sub {
+  white-space: nowrap;
 }
 
 .logo {
@@ -136,6 +145,7 @@ const keyLabel = computed(() => {
 
 .pages {
   display: flex;
+  flex: none;
   gap: 4px;
   padding: 3px;
   border: 1px solid var(--border);
@@ -145,6 +155,7 @@ const keyLabel = computed(() => {
 
 .page-tab {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   height: 28px;
@@ -155,6 +166,7 @@ const keyLabel = computed(() => {
   color: var(--text-dim);
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
   transition: background 0.15s ease, color 0.15s ease;
 }
 

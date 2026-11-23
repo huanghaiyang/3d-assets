@@ -9,6 +9,7 @@ import type {
   ProviderSummary,
   SettingsSummary,
   StateResponse,
+  SystemStats,
   UploadInfo,
   VerifyResponse,
 } from './types';
@@ -64,6 +65,8 @@ export const api = {
     request<StateResponse>(`/api/state?limit=${limit}`, { signal }),
   settings: () => request<SettingsSummary>('/api/settings'),
   providers: () => request<{ providers: ProviderSummary[] }>('/api/providers'),
+  /** 本机硬件占用（显卡 / CPU / 内存 / 磁盘），顶栏监控条每 2 秒拉一次 */
+  systemStats: (signal?: AbortSignal) => request<SystemStats>('/api/system/stats', { signal }),
 
   saveApiKey: (provider: ProviderId, apiKey: string) =>
     request<SettingsSummary>(`/api/settings/api-key${providerQuery(provider)}`, {

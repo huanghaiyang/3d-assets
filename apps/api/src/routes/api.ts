@@ -9,6 +9,7 @@ import type { GenerationWorker } from '../services/worker.js';
 import { deletePayload, savePayload, savePreview, loadPreview } from '../services/payload.js';
 import { removeAssetFiles, saveThumbnailDataUrl, saveThumbnailBuffer, pickCoverSourcePath, deriveName } from '../services/assets.js';
 import { getCoverRenderer } from '../services/covers.js';
+import { sampleSystemStats } from '../services/systemStats.js';
 import {
   activeProvider,
   maskApiKey,
@@ -351,6 +352,9 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
       .header('Cache-Control', 'public, max-age=86400')
       .send(preview.buffer);
   });
+
+  /** 硬件实时占用：顶栏监控条每 2 秒轮询一次（服务端自己节流到 1 秒） */
+  app.get('/api/system/stats', async () => await sampleSystemStats());
 
   app.get('/api/health', async () => {
     const providers = listProviders().map((provider) => ({
