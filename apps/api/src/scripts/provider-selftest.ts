@@ -6,6 +6,8 @@
  */
 import { getProvider, listProviders, providerDefaults } from '../providers/registry.js';
 import { ProviderError } from '../providers/types.js';
+import { localFileUrl, localPathFromUrl, local3dRoot } from '../services/local3dRunner.js';
+import path from 'node:path';
 import type { GenerationParams, ProviderMeta } from '../store/types.js';
 import { materializeAsset, removeAssetFiles } from '../services/assets.js';
 import { withRetry } from '../services/retry.js';
@@ -91,7 +93,7 @@ const IMAGE_INPUT = {
 async function testRegistry(): Promise<void> {
   console.log('\n[registry]');
   const list = listProviders();
-  check('注册了 3 个引擎', list.length === 3, list.map((item) => item.info.id));
+  check('注册了 4 个引擎', list.length === 4, list.map((item) => item.info.id));
   check('默认引擎是 hunyuan3d', getProvider(undefined).info.id === 'hunyuan3d');
   check('未知引擎会报错', (() => {
     try {
@@ -102,6 +104,18 @@ async function testRegistry(): Promise<void> {
     }
   })());
   check('默认参数来自引擎', providerDefaults('tripo3d').provider === 'tripo3d');
+
+  const local = getProvider('hunyuan3d-local').info;
+  check('本地混元已注册且排第二', list[1]?.info.id === 'hunyuan3d-local', list.map((item) => item.info.id));
+  check('本地混元不需要 API Key', local.requiresKey === false);
+  check('本地混元只支持图生3D', local.capabilities.modes.join(',') === 'image', local.capabilities.modes);
+  check('本地混元只有白模一种生成类型', local.capabilities.generateTypes.join(',') === 'Geometry');
+  check('本地混元默认就是白模且无 PBR', local.defaults.generateType === 'Geometry' && local.defaults.enablePbr === false, local.defaults);
+  check('本地混元只输出 GLB', local.capabilities.formats.join(',') === 'GLB', local.capabilities.formats);
+  check('本地混元只在图生3D下提供面数', local.capabilities.faceCount && !local.capabilities.multiview && !local.capabilities.pbr);
+  check('本地混元提供两档耗时预估', (local.runtime?.buckets.length ?? 0) === 2, local.runtime?.buckets);
+  check('本地混元面数区间是 8 万 ~ 30 万', local.capabilities.faceCountRange?.min === 80_000 && local.capabilities.faceCountRange?.max === 300_000, local.capabilities.faceCountRange);
+  check('本地混元只有「按面数自动」一档模型', local.models.length === 1 && local.models[0]?.value === 'auto', local.models);
 
   const hunyuan = getProvider('hunyuan3d').info;
   check('混元默认模型版本是 3.1', hunyuan.defaults.model === '3.1', hunyuan.defaults.model);
@@ -413,6 +427,51 @@ async function testValidation(): Promise<void> {
 
   const parsed = parseCreateJobBody({ mode: 'text', prompt: '小猫', params: { provider: 'tripo3d' } });
   check('创建任务默认用指定引擎', parsed.params.provider === 'tripo3d' && parsed.provider.info.id === 'tripo3d');
+
+  // 本地混元：只吃图、只出白模 GLB，参数越权会被强制收回
+  expectFail('本地混元不支持文生3D', () =>
+    parseCreateJobBody({ mode: 'text', prompt: '小猫', params: { provider: 'hunyuan3d-local' } }),
+  );
+  expectFail('本地混元不支持多视角输入', () =>
+    parseCreateJobBody({
+      mode: 'multiview',
+      params: { provider: 'hunyuan3d-local' },
+      views: [{ viewType: 'left', imageBase64: Buffer.from('x').toString('base64') }],
+    }),
+  );
+  expectFail('本地混元不支持 Normal 带贴图', () =>
+    parseParams({ provider: 'hunyuan3d-local', generateType: 'Normal' }, getProvider('hunyuan3d-local')),
+  );
+  const localParams = parseParams(
+    {
+      provider: 'hunyuan3d-local',
+      model: 'fast',
+      generateType: 'Geometry',
+      enablePbr: true,
+      resultFormat: 'GLB',
+    },
+    getProvider('hunyuan3d-local'),
+  );
+  check('本地混元固定白模 + 关闭 PBR', localParams.generateType === 'Geometry' && localParams.enablePbr === false, localParams);
+  check('本地混元模型固定为 auto（由面数决定档位）', localParams.model === 'auto', localParams.model);
+  check('本地取消未知任务返回 false', (await getProvider('hunyuan3d-local').cancel!(CTX, 'loc-not-exists', {})) === false);
+
+  // 面数 → 精度档位 → 预估耗时
+  const localProvider = getProvider('hunyuan3d-local');
+  const normalize = localProvider.normalizeParams!;
+  const lowFaces = normalize({ ...localParams, faceCount: 120_000 });
+  const highFaces = normalize({ ...localParams, faceCount: 292_000 });
+  const tooMany = normalize({ ...localParams, faceCount: 900_000 });
+  check('≤22 万面走快档（约 7 分钟 / octree 192）', localProvider.info.runtime!.buckets[0]!.minutes === 7 && localProvider.info.runtime!.buckets[0]!.octree === 192);
+  check('>22 万面走精档（约 15 分钟 / octree 256）', localProvider.info.runtime!.buckets[1]!.minutes === 15 && localProvider.info.runtime!.buckets[1]!.octree === 256);
+  check('面数 12 万被收到本地区间', lowFaces.faceCount === 120_000, lowFaces.faceCount);
+  check('面数 29.2 万保留', highFaces.faceCount === 292_000, highFaces.faceCount);
+  check('面数超出 30 万被截到上限', tooMany.faceCount === 300_000, tooMany.faceCount);
+
+  // 本地结果用 file:/// URL 传给素材转存，路径解析必须能原样往返，且拒绝越界路径
+  const glbPath = path.join(local3dRoot, 'loc_selftest', 'model.glb');
+  check('本地 file URL 往返一致', localPathFromUrl(localFileUrl(glbPath)) === glbPath, localFileUrl(glbPath));
+  check('本地 file URL 拒绝越界路径', localPathFromUrl('file:///C:/Windows/win.ini') === null);
 
   // 混元版本能力：3.1 只禁用智能拓扑 / 草图，3.0 全都可用
   const hunyuanDefault = parseParams({ provider: 'hunyuan3d' }, getProvider('hunyuan3d'));

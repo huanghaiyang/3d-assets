@@ -46,9 +46,12 @@ export function maskApiKey(key: string | null): string | null {
   return `${key.slice(0, 6)}****${key.slice(-4)}`;
 }
 
-/** 构造调用引擎所需的上下文；没有 Key 时返回 null */
+/** 构造调用引擎所需的上下文；需要 Key 的引擎没有 Key 时返回 null */
 export function providerContext(workspace: Workspace, id: ProviderId): ProviderContext | null {
   const { apiKey, baseUrl } = providerCredential(workspace, id);
+  const provider = getProvider(id);
+  // 本机推理引擎不需要凭据（运行时上下文留空即可）
+  if (provider.info.requiresKey === false) return { apiKey: apiKey ?? '', baseUrl };
   if (!apiKey) return null;
   return { apiKey, baseUrl };
 }

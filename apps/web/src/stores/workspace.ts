@@ -167,12 +167,23 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       ],
   );
 
+  /** 当前面数命中的耗时预估档位（本地推理引擎提供 runtime，云端为 null） */
+  const runtimeEstimate = computed(() => {
+    const runtime = activeProviderInfo.value?.runtime;
+    if (!runtime || runtime.buckets.length === 0) return null;
+    const faceCount = params.value.faceCount;
+    const bucket =
+      runtime.buckets.find((item) => faceCount <= item.maxFaces) ?? runtime.buckets[runtime.buckets.length - 1]!;
+    return { ...bucket, note: runtime.note ?? '' };
+  });
+
   /** 按引擎能力把参数裁剪到合法值（切换引擎 / 引擎模型变化时调用） */
   function applyProviderDefaults(info: ProviderSummary): void {
     const caps = info.capabilities;
     const defaults = info.defaults;
-    const min = settings.value?.limits.faceCount.min ?? 3_000;
-    const max = settings.value?.limits.faceCount.max ?? 1_500_000;
+    const range = caps.faceCountRange;
+    const min = Math.max(settings.value?.limits.faceCount.min ?? 3_000, range?.min ?? 0);
+    const max = Math.min(settings.value?.limits.faceCount.max ?? 1_500_000, range?.max ?? Number.POSITIVE_INFINITY);
     const generateType = caps.generateTypes.includes(params.value.generateType)
       ? params.value.generateType
       : defaults.generateType;
@@ -988,6 +999,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     providers,
     activeProviderInfo,
     providerCapabilities,
+    runtimeEstimate,
     providerModels,
     providerLabel,
     // actions

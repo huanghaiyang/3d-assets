@@ -3,8 +3,11 @@
 一个模仿 Tripo3D 工作台的 Web 应用：**只保留工作区里真正会用到的功能** —— 文生3D / 图生3D / 多视角生成、生成参数、任务队列、3D 预览、素材库与导出。
 
 后端**默认对接腾讯混元生3D（专业版）OpenAI 兼容接口** `https://api.ai3d.cloud.tencent.com`，
-生成引擎做成可插拔的 provider：内置 **hunyuan3d（默认）/ tripo3d / meshy**，
+生成引擎做成可插拔的 provider：内置 **hunyuan3d（默认）/ hunyuan3d-local / tripo3d / meshy**，
 可在生成面板或设置里切换，也能按同一套契约继续接入其它第三方引擎。
+
+> `hunyuan3d-local` 是**本机推理**引擎：直接在本机 GPU 上跑 Hunyuan3D-2mini（白模 GLB，不需要 API Key，
+> 一台机器串行排队）。部署方法见 [docs/本地混元引擎.md](./docs/本地混元引擎.md)。
 
 ![工作台界面](./docs/screenshot-workbench.png)
 
@@ -15,7 +18,7 @@
 | 区域 | 能力 |
 | --- | --- |
 | 左侧「生成模型」 | 文生3D（提示词）、图生3D（拖拽 / 点击 / Ctrl+V 粘贴参考图）、多视角（7 个视角槽位，3.1 专属视角自动标注）；输入模式与参数按所选生成引擎的能力自动裁剪 |
-| 生成设置 | **生成引擎（混元生3D / Tripo3D / Meshy，默认混元）**、引擎内的模型版本、生成类型 Normal / LowPoly / Geometry / Sketch（按引擎支持范围显示）、面数（对数滑块 + 预设 + 精确输入，按引擎区间收窄）、PBR 材质、多边形类型、输出格式（按引擎支持范围） |
+| 生成设置 | **生成引擎（混元生3D / 本地混元 / Tripo3D / Meshy，默认混元）**、引擎内的模型版本、生成类型 Normal / LowPoly / Geometry / Sketch（按引擎支持范围显示）、面数（对数滑块 + 预设 + 精确输入，按引擎区间收窄）、PBR 材质、多边形类型、输出格式（按引擎支持范围） |
 | 中间视口 | three.js 实时预览（GLB / GLTF / OBJ+MTL / STL / FBX）、线框叠加、网格地面、自动旋转、重置视角、全屏、三角面 / 顶点 / 网格 / 积分统计、生成进度（阶段 + 耗时）、**右下角 XYZ 轴向指示器**（随视角实时旋转） |
 | **模型绑定与动画预览**（建模页） | 一键**自动绑骨**（几何测量 + 胶囊蒙皮，19 根人形骨骼，适配 T-pose / A-pose / 手臂下垂）、**朝向纠正**、骨骼连线显示；绑骨后可从动画库**选 FBX 预览**（重定向到绑骨骨架、循环 / 暂停、回到绑定姿态）、**导出带骨架的 GLB**。详见 [自动绑骨与动画预览](./docs/自动绑骨与动画预览.md) |
 | 右侧栏 | **「素材库 / 节点」两个页签**：素材库见下一行；**节点**页签展示当前模型的对象层级树，**点击节点即高亮**（琥珀色包围盒 + 淡暖色自发光，`Ctrl/⌘` 多选），支持按名字/类型搜索与折叠 |
@@ -95,6 +98,7 @@
 │   │       │   ├── types.ts     # GenerationProvider 契约（submit / query / download / verify）
 │   │       │   ├── registry.ts  # 引擎注册表（默认 hunyuan3d）
 │   │       │   ├── hunyuan3d.ts # 腾讯云混元生3D（默认引擎）
+│   │       │   ├── local3d.ts   # 本地混元（Hunyuan3D-2mini，本机 GPU 出白模）
 │   │       │   ├── tripo3d.ts   # Tripo3D 开放 API v2
 │   │       │   └── meshy.ts     # Meshy v2（preview → refine 两步）
 │   │       ├── hunyuan/         # 混元接口的线上协议与客户端
@@ -168,7 +172,9 @@ npm start                     # 打开 http://127.0.0.1:8788
 | `TRIPO3D_BASE_URL` | `https://api.tripo3d.ai/v2/openapi` | Tripo 接口域名 |
 | `MESHY_API_KEY` | 空 | Meshy 的 `msy_` 密钥 |
 | `MESHY_BASE_URL` | `https://api.meshy.ai/openapi/v2` | Meshy 接口域名 |
-| `GENERATION_PROVIDER` | `hunyuan3d` | 服务端默认引擎（`hunyuan3d` / `tripo3d` / `meshy`） |
+| `GENERATION_PROVIDER` | `hunyuan3d` | 服务端默认引擎（`hunyuan3d` / `hunyuan3d-local` / `tripo3d` / `meshy`） |
+| `LOCAL3D_PYTHON` | `D:\hunyuan3d\env\python.exe` | 本地混元引擎用的 Python 解释器（含 torch + CUDA） |
+| `LOCAL3D_SCRIPT` | `D:\hunyuan3d\run_shape.py` | 本地混元的图生3D 推理脚本 |
 | `HOST` / `PORT` | `127.0.0.1` / `8788` | 本地服务监听地址 |
 | `WEB_HOST` | `127.0.0.1` | Vite 开发/预览服务器监听地址（在 `apps/web` 侧读取，需用命令行环境变量设置） |
 | `POLL_INTERVAL_MS` | `5000` | 远端任务轮询间隔 |
@@ -322,17 +328,26 @@ Content-Type:  application/json
 默认引擎是**混元生3D**；`apps/api/src/providers/` 把「提交 → 轮询 → 下载 → 校验」抽象成统一契约
 （`GenerationProvider`），第三方引擎只需实现同一套方法即可接入，worker / 路由 / 前端都不用改。
 
-| 能力 | `hunyuan3d`（默认） | `tripo3d` | `meshy` |
-| --- | --- | --- | --- |
-| 输入模式 | 文生 / 图生 / 多视角（7 视角，3.1 起可用满 8 个视角） | 文生 / 图生 / 多视角（2~4 张按多视角提交，1 张退化为单图） | 文生 / 图生 |
-| 生成类型 | Normal / LowPoly / Geometry / Sketch（默认 3.1：Normal / Geometry） | Normal / LowPoly / Geometry | Normal / LowPoly / Geometry |
-| 面数区间 | 3,000 ~ 1,500,000 | 3,000 ~ 20,000（超出自动收窄） | 3,000 ~ 300,000 |
-| PBR | ✅ | ✅ | ❌（贴图在 refine 阶段产出） |
-| 输出格式 | OBJ / GLB / STL / FBX / USDZ | GLB | GLB / FBX / OBJ / USDZ |
-| 多步流程 | 无 | 无 | 文生3D `preview → refine`（阶段信息存 `job.providerMeta`，重启可续跑） |
+| 能力 | `hunyuan3d`（默认） | `hunyuan3d-local`（本机） | `tripo3d` | `meshy` |
+| --- | --- | --- | --- | --- |
+| 输入模式 | 文生 / 图生 / 多视角（7 视角，3.1 起可用满 8 个视角） | 图生（单张参考图） | 文生 / 图生 / 多视角（2~4 张按多视角提交，1 张退化为单图） | 文生 / 图生 |
+| 生成类型 | Normal / LowPoly / Geometry / Sketch（默认 3.1：Normal / Geometry） | Geometry（白模，固定） | Normal / LowPoly / Geometry | Normal / LowPoly / Geometry |
+| 面数区间 | 3,000 ~ 1,500,000 | 80,000 ~ 300,000（决定精度档位） | 3,000 ~ 20,000（超出自动收窄） | 3,000 ~ 300,000 |
+| 耗时预估 | 由服务端排队决定 | **按面数给出**：≤22 万面约 7 分钟（octree 192），更高约 15 分钟（256） | 由服务端排队决定 | 由服务端排队决定 |
+| PBR | ✅ | ❌（6GB 显存跑不了贴图链路） | ✅ | ❌（贴图在 refine 阶段产出） |
+| 输出格式 | OBJ / GLB / STL / FBX / USDZ | GLB | GLB | GLB / FBX / OBJ / USDZ |
+| 多步流程 | 无 | 无（本机进程串行排队） | 无 | 文生3D `preview → refine`（阶段信息存 `job.providerMeta`，重启可续跑） |
+| API Key | 需要 | 不需要 | 需要 | 需要 |
 
 - **任务绑定引擎**：每个任务的 `params.provider` 决定用哪个引擎；「复用参数」会跟着切到那个引擎。
 - **Key / 域名按引擎独立**：界面设置优先于 `.env`；支持自定义接口域名（代理 / 私有化部署）。
+- **本机推理引擎**：`hunyuan3d-local` 的 `info.requiresKey = false`，因此不需要 Key 也能提交；
+  `submit` 起一个本地 Python 进程（`D:\hunyuan3d\run_shape.py`，turbo + FlashVDM），`query` 读进程状态与日志
+  估算进度，`download` 直接读本地产出的 GLB，`cancel` 用 `taskkill /T` 结束进程树。
+  一台 GPU 同时只跑一个任务，其余在 `services/local3dRunner.ts` 里排队（状态显示「排队中」）。
+- **耗时预估（`ProviderInfo.runtime`）**：本地引擎按面数上界分档下发 `{maxFaces, minutes, octree, faces}`，
+  前端用当前 `faceCount` 命中档位，在「面数」区块与生成按钮上方显示「约 N 分钟」；
+  云端引擎 `runtime = null`（耗时由服务端排队决定，不可控）。
 - **能力驱动表单**：`/api/providers` 下发 `capabilities`，前端自动隐藏不支持的模式/参数，服务端再校验一次
   （例如 Meshy 拒绝多视角与 Sketch、Tripo 拒绝 OBJ、面数超出引擎区间会被收窄）。
 - **错误统一**：各引擎的鉴权/限流/参数错误统一映射为 `ProviderError`（`AuthFailure.*`、`RateLimited`、
@@ -352,8 +367,8 @@ Content-Type:  application/json
 3. 想用 `.env` 配 Key 时，在 `info` 里声明 `envKeyName` / `envBaseUrlName`（`config.ts` 会自动读取）。
 
 前端无需改动：引擎选项、能力裁剪、Key 设置面板全部由 `/api/providers` 与 `/api/settings` 驱动。
-自测脚本 `npm run test:providers -w @h3d/api` 用 mock `fetch` 覆盖三个引擎（含 Meshy 两阶段、Tripo 先上传再提交），
-不联网、不消耗积分。
+自测脚本 `npm run test:providers -w @h3d/api` 用 mock `fetch` 覆盖四个引擎（含 Meshy 两阶段、Tripo 先上传再提交、
+本地混元的参数裁剪与 file:// 路径解析），不联网、不消耗积分。
 
 ### HTTP 接口一览
 

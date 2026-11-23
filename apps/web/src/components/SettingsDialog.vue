@@ -145,14 +145,20 @@ async function makeDefault(providerId: ProviderId): Promise<void> {
                 <span v-if="provider.id === settings?.activeProvider" class="chip chip-accent">当前默认</span>
               </div>
               <span class="chip" :class="provider.apiKeyConfigured ? 'chip-success' : 'chip-warn'">
-                {{ provider.apiKeyConfigured ? provider.apiKeyMasked : '未配置' }}
+                {{ provider.requiresKey ? (provider.apiKeyConfigured ? provider.apiKeyMasked : '未配置') : '本地推理 · 无需 Key' }}
               </span>
             </div>
             <p class="tip">
-              {{ provider.keyHint }}；<a :href="provider.docsUrl" target="_blank" rel="noreferrer">打开控制台</a>。
-              当前来源：{{ sourceText(provider.apiKeySource) }}（.env 变量 <span class="mono">{{ provider.envKeyName }}</span>）
+              <template v-if="provider.requiresKey">
+                {{ provider.keyHint }}；<a :href="provider.docsUrl" target="_blank" rel="noreferrer">打开控制台</a>。
+                当前来源：{{ sourceText(provider.apiKeySource) }}（.env 变量 <span class="mono">{{ provider.envKeyName }}</span>）
+              </template>
+              <template v-else>
+                {{ provider.keyHint }}。推理进程、权重与显存全部由服务端那台机器提供，
+                任务会串行排队（一台 GPU 同时只跑一个）。
+              </template>
             </p>
-            <div class="key-row">
+            <div v-if="provider.requiresKey" class="key-row">
               <input
                 v-model="keyInputs[provider.id]"
                 class="text-input mono"
@@ -182,6 +188,7 @@ async function makeDefault(providerId: ProviderId): Promise<void> {
               </button>
               <button
                 class="btn btn-danger"
+                v-if="provider.requiresKey"
                 type="button"
                 :disabled="busyProvider === provider.id || !provider.apiKeyConfigured"
                 @click="clear(provider.id)"
@@ -198,7 +205,7 @@ async function makeDefault(providerId: ProviderId): Promise<void> {
                 设为默认引擎
               </button>
             </div>
-            <details class="advanced">
+            <details v-if="provider.requiresKey" class="advanced">
               <summary>接口域名（代理 / 私有化部署时修改）</summary>
               <div class="key-row">
                 <input

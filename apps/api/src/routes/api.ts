@@ -356,7 +356,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
     const providers = listProviders().map((provider) => ({
       id: provider.info.id,
       label: provider.info.label,
-      apiKeyConfigured: Boolean(providerCredential(workspace, provider.info.id).apiKey),
+      apiKeyConfigured:
+        provider.info.requiresKey === false || Boolean(providerCredential(workspace, provider.info.id).apiKey),
     }));
     const active = activeProvider(workspace);
     const activeInfo = getProvider(active);
@@ -376,6 +377,7 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): Pr
 
 function providerSummary(workspace: Workspace, provider: GenerationProvider) {
   const { apiKey, baseUrl, source } = providerCredential(workspace, provider.info.id);
+  const requiresKey = provider.info.requiresKey !== false;
   return {
     id: provider.info.id,
     label: provider.info.label,
@@ -387,12 +389,15 @@ function providerSummary(workspace: Workspace, provider: GenerationProvider) {
     envBaseUrlName: provider.info.envBaseUrlName,
     defaultBaseUrl: provider.info.defaultBaseUrl,
     baseUrl,
+    /** 本机引擎不需要 Key，前端据此隐藏凭据输入框、放开提交按钮 */
+    requiresKey,
     capabilities: provider.info.capabilities,
     models: provider.info.models,
     defaults: provider.info.defaults,
-    apiKeyConfigured: Boolean(apiKey),
+    runtime: provider.info.runtime ?? null,
+    apiKeyConfigured: requiresKey ? Boolean(apiKey) : true,
     apiKeyMasked: maskApiKey(apiKey),
-    apiKeySource: source,
+    apiKeySource: requiresKey ? source : 'none',
   };
 }
 

@@ -1,6 +1,6 @@
 /** 与 apps/api 的接口类型保持一致（前端只依赖这些形状） */
 
-export type ProviderId = 'hunyuan3d' | 'tripo3d' | 'meshy';
+export type ProviderId = 'hunyuan3d' | 'hunyuan3d-local' | 'tripo3d' | 'meshy';
 
 export type JobPhase =
   | 'queued'
@@ -41,6 +41,23 @@ export interface ProviderModel {
   extendedViews?: boolean;
 }
 
+export interface ProviderRuntimeBucket {
+  /** 面数上界（含）：当前 faceCount ≤ 该值即命中此档 */
+  maxFaces: number;
+  /** 预估耗时（分钟） */
+  minutes: number;
+  /** 该档的解码精度（octree 分辨率） */
+  octree: number;
+  /** 该档实际产出的面数 */
+  faces?: number;
+  label?: string;
+}
+
+export interface ProviderRuntimeEstimate {
+  buckets: ProviderRuntimeBucket[];
+  note?: string;
+}
+
 export interface ProviderSummary {
   id: ProviderId;
   label: string;
@@ -52,9 +69,13 @@ export interface ProviderSummary {
   envBaseUrlName: string;
   defaultBaseUrl: string;
   baseUrl: string;
+  /** 是否需要 API Key；本机推理引擎为 false（前端隐藏凭据输入） */
+  requiresKey: boolean;
   capabilities: ProviderCapabilities;
   models: ProviderModel[];
   defaults: GenerationParams;
+  /** 运行耗时预估（本地推理引擎提供，云端为 null） */
+  runtime: ProviderRuntimeEstimate | null;
   apiKeyConfigured: boolean;
   apiKeyMasked: string | null;
   apiKeySource: 'settings' | 'env' | 'none';

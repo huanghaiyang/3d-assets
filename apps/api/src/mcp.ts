@@ -916,7 +916,7 @@ const tools: ToolDefinition[] = [
           items: { type: 'object' },
         },
         previewDataUrl: { type: 'string', description: '可选：输入图预览（data:image/...;base64,...）' },
-        provider: { type: 'string', description: '引擎 id（hunyuan3d / tripo3d / meshy），缺省用默认引擎' },
+        provider: { type: 'string', description: '引擎 id（hunyuan3d / hunyuan3d-local / tripo3d / meshy），缺省用默认引擎' },
         params: {
           type: 'object',
           description:

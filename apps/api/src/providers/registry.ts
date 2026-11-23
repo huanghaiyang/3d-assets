@@ -9,12 +9,14 @@
 
 import { DEFAULT_PROVIDER_ID, PROVIDER_IDS, type GenerationParams, type ProviderId } from '../store/types.js';
 import { hunyuan3dProvider } from './hunyuan3d.js';
+import { local3dProvider } from './local3d.js';
 import { meshyProvider } from './meshy.js';
 import { tripo3dProvider } from './tripo3d.js';
 import { ProviderError, type GenerationProvider } from './types.js';
 
 const REGISTRY: Record<ProviderId, GenerationProvider> = {
   hunyuan3d: hunyuan3dProvider,
+  'hunyuan3d-local': local3dProvider,
   tripo3d: tripo3dProvider,
   meshy: meshyProvider,
 };

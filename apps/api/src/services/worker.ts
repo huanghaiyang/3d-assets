@@ -372,7 +372,7 @@ export class GenerationWorker {
     if (!provider.cancel) {
       return {
         remote: 'unsupported',
-        message: `${provider.info.label} 未提供远端取消接口，已停止本地跟踪（远端可能仍会计费）`,
+        message: `${provider.info.label} 未提供取消接口，已停止本地跟踪（任务可能仍在运行）`,
       };
     }
 
@@ -388,15 +388,15 @@ export class GenerationWorker {
         label: `${provider.info.label} 取消任务`,
       });
       return accepted
-        ? { remote: 'ok', message: '已通知远端取消' }
+        ? { remote: 'ok', message: `已通知${provider.info.label}停止任务` }
         : {
             remote: 'unsupported',
             message: `${provider.info.label} 远端不支持取消，已停止本地跟踪（远端可能仍会计费）`,
           };
     } catch (err) {
       const message = (err as Error)?.message ?? '未知错误';
-      log.warn(`远端取消失败 ${job.id}: ${message}`);
-      return { remote: 'failed', message: `远端取消失败（${message}），已停止本地跟踪` };
+      log.warn(`取消通知失败 ${job.id}: ${message}`);
+      return { remote: 'failed', message: `取消通知失败（${message}），已停止本地跟踪` };
     }
   }
 

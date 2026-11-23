@@ -1,14 +1,15 @@
 /**
  * 领域模型类型。
  *
- * 生成引擎（provider）是可插拔的：默认 hunyuan3d，同时支持 tripo3d / meshy。
+ * 生成引擎（provider）是可插拔的：默认 hunyuan3d，同时支持 tripo3d / meshy，
+ * 以及在本机 GPU 上跑的 hunyuan3d-local（Hunyuan3D-2mini 本地权重）。
  * 这里只描述“工作台”自己的数据形状，具体引擎的请求/响应格式放在 providers/ 下，
  * 这样新增引擎不会污染任务存储与前端协议。
  */
 
 // ===== 生成引擎 =====
 
-export const PROVIDER_IDS = ['hunyuan3d', 'tripo3d', 'meshy'] as const;
+export const PROVIDER_IDS = ['hunyuan3d', 'hunyuan3d-local', 'tripo3d', 'meshy'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 /** 默认引擎：混元生3D */

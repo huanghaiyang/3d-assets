@@ -10,6 +10,8 @@ const store = useWorkspaceStore();
 /** 引擎自己的能力（决定表单显示哪些参数） */
 const caps = computed(() => store.providerCapabilities);
 const active = computed(() => store.activeProviderInfo);
+/** 本机推理引擎（白模、无贴图，参数只有精度档位） */
+const isLocal = computed(() => store.params.provider === 'hunyuan3d-local');
 
 const MIN = computed(() =>
   Math.max(store.settings?.limits.faceCount.min ?? 3_000, caps.value.faceCountRange?.min ?? 0),
@@ -97,9 +99,15 @@ function formatFaces(value: number): string {
 }
 
 const facePresets = computed(() => {
-  const candidates = [3_000, 10_000, 30_000, 100_000, 300_000, 800_000, 1_000_000];
-  const list = candidates.filter((value) => value >= MIN.value && value <= MAX.value);
-  return (list.length > 0 ? list : [MIN.value]).slice(0, 4);
+  const base = [3_000, 10_000, 30_000, 100_000, 300_000, 800_000, 1_000_000];
+  // 本地推理的档位是精度决定的，补上该引擎真实产出的面数，方便直接选到预估档
+  const runtimeFaces = (store.activeProviderInfo?.runtime?.buckets ?? []).flatMap((bucket) =>
+    bucket.faces ? [bucket.faces] : [],
+  );
+  const list = [...new Set([...runtimeFaces, ...base])].filter(
+    (value) => value >= MIN.value && value <= MAX.value,
+  );
+  return (list.length > 0 ? list.sort((a, b) => a - b) : [MIN.value]).slice(0, 4);
 });
 
 function onFaceInput(event: Event): void {
@@ -157,6 +165,10 @@ const supportsLowPoly = computed(() => caps.value.generateTypes.includes('LowPol
       />
       <p v-if="active && !active.apiKeyConfigured" class="tip warn">
         尚未配置 {{ active.label }} 的 API Key，可在右上角「设置」中填写。
+      </p>
+      <p v-if="isLocal" class="hint">
+        本机 Hunyuan3D-2mini：传一张参考图，输出白模 GLB（6GB 显存跑不了贴图）；耗时随面数变化，
+        按上面「面数」旁的预估准备等待时间，多张任务会排队串行执行。
       </p>
     </section>
 
@@ -235,7 +247,15 @@ const supportsLowPoly = computed(() => caps.value.generateTypes.includes('LowPol
           @change="onFaceInput"
         />
       </div>
+      <div v-if="store.runtimeEstimate" class="estimate">
+        <span class="estimate-time">约 {{ store.runtimeEstimate.minutes }} 分钟</span>
+        <span class="estimate-meta">
+          {{ store.runtimeEstimate.label || `octree ${store.runtimeEstimate.octree}` }}
+          <template v-if="store.runtimeEstimate.faces"> · 实际约 {{ formatFaces(store.runtimeEstimate.faces) }} 面</template>
+        </span>
+      </div>
       <p class="hint">当前引擎面数范围：{{ MIN.toLocaleString('en-US') }} ~ {{ MAX.toLocaleString('en-US') }}</p>
+      <p v-if="store.runtimeEstimate?.note" class="hint faint">{{ store.runtimeEstimate.note }}</p>
     </section>
 
     <section v-if="caps.pbr" class="block">
@@ -292,6 +312,28 @@ const supportsLowPoly = computed(() => caps.value.generateTypes.includes('LowPol
 }
 
 .hint {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+/* 本地推理耗时预估：一眼看到“这个面数大概要等多久” */
+.estimate {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.estimate-time {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent, #7bd0ff);
+}
+
+.estimate-meta {
   font-size: 11px;
   color: var(--text-faint);
 }

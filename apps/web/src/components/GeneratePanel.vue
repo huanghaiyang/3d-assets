@@ -169,6 +169,10 @@ function useExample(example: string): void {
         <Icon name="alert" :size="12" />
         尚未配置 {{ store.activeProviderInfo?.label ?? '当前引擎' }} 的 API Key，点击右上角「设置」填写
       </p>
+      <p v-if="store.runtimeEstimate" class="estimate-line">
+        <Icon name="clock" :size="12" />
+        预估约 {{ store.runtimeEstimate.minutes }} 分钟 · {{ store.runtimeEstimate.label || ('octree ' + store.runtimeEstimate.octree) }}
+      </p>
       <button class="generate-btn" type="button" :disabled="!canSubmit" @click="store.submit()">
         <Icon :name="store.submitting ? 'refresh' : 'sparkle'" :size="15" :class="{ spin: store.submitting }" />
         {{ store.submitting ? '提交中…' : '立即生成' }}
@@ -299,6 +303,16 @@ function useExample(example: string): void {
   margin: 0;
   font-size: 11px;
   color: var(--warn);
+}
+
+/* 本地引擎的预估耗时：跟着面数档位变化，给用户一个等待预期 */
+.estimate-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .generate-btn {
