@@ -318,20 +318,32 @@ function onScanDirPicked(dir: string): void {
   }
 }
 
-// ===== 多选 + 批量修正（中心点 / 朝向）=====
+// ===== 多选 + 批量操作（修正中心点 / 朝向、删除）=====
 const selecting = ref(false);
 const selectedIds = ref<Set<string>>(new Set());
 const pivotMode = ref<PivotMode>('none');
 /** 朝向：auto 自动纠正；'0' 不改朝向；其余为额外旋转角度（90 的倍数，叠加在自动结果上） */
 const yawMode = ref<'auto' | '0' | '90' | '-90' | '180'>('auto');
+/** 批量删除请求进行中 */
+const deleting = ref(false);
 
 const selectedCount = computed(() => selectedIds.value.size);
+/** 选中的素材条目（按当前列表过滤，已不存在的 id 不算） */
+const selectedJobs = computed(() => store.jobs.filter((job) => selectedIds.value.has(job.id)));
+/** 选中的素材里允许删除的：锁定 / 进行中的会被后端跳过，这里提前告知数量 */
+const deletableSelected = computed(() => selectedJobs.value.filter((job) => !job.locked && !isActive(job.phase)));
 /** 没有任何实际动作（保持轴心 + 不转朝向）时禁用「应用」 */
 const transformDisabled = computed(
-  () => selectedCount.value === 0 || store.transforming || (pivotMode.value === 'none' && yawMode.value === '0'),
+  () =>
+    selectedCount.value === 0 ||
+    store.transforming ||
+    deleting.value ||
+    (pivotMode.value === 'none' && yawMode.value === '0'),
 );
+const deleteDisabled = computed(() => selectedCount.value === 0 || deleting.value || store.transforming);
 
 function toggleSelecting(): void {
+  if (deleting.value || store.transforming) return;
   selecting.value = !selecting.value;
   if (!selecting.value) selectedIds.value = new Set();
 }
@@ -362,6 +374,7 @@ function onCardClick(job: Job): void {
 }
 
 async function applyTransform(): Promise<void> {
+  if (deleting.value) return;
   const ids = [...selectedIds.value];
   if (ids.length === 0) return;
   const yaw: 'auto' | number = yawMode.value === 'auto' ? 'auto' : Number(yawMode.value);
@@ -371,6 +384,47 @@ async function applyTransform(): Promise<void> {
   const failedIds = new Set(result.skipped.map((item) => item.id));
   selectedIds.value = new Set(ids.filter((id) => failedIds.has(id)));
   if (selectedIds.value.size === 0 && result.transformed.length > 0) selecting.value = false;
+}
+
+/**
+ * 批量删除选中的素材。
+ *
+ * 锁定与进行中的素材不会删除（与单条删除的规则一致）：确认框会提前说明将跳过几个，
+ * 删除完成后只保留被跳过 / 失败的选中状态，方便解锁或取消后再处理。
+ */
+async function removeSelected(): Promise<void> {
+  if (deleting.value || store.transforming) return;
+  const targets = deletableSelected.value;
+  if (targets.length === 0) {
+    store.toast('info', '选中的模型已锁定或仍在进行中，请先解锁 / 取消后再删除');
+    return;
+  }
+  const skipCount = selectedJobs.value.length - targets.length;
+  const names = targets.slice(0, 3).map((job) => `「${job.name}」`).join('、');
+  const preview = targets.length > 3 ? `${names} 等 ${targets.length} 个模型` : names;
+  const ok = await confirmAction({
+    title: '批量删除素材',
+    message: `确定删除${preview}？`,
+    detail:
+      (skipCount > 0 ? `其中 ${skipCount} 个已锁定或仍在进行中，将跳过不删除；` : '') +
+      '本地转存的模型文件会一并删除，不可恢复。',
+    confirmText: `删除 ${targets.length} 个`,
+    danger: true,
+  });
+  if (!ok) return;
+
+  // 锁定 / 进行中的一并交给后端：由它跳过并在 skipped 里给出原因，前端据此保留选中状态
+  const targetIds = selectedJobs.value.map((job) => job.id);
+  deleting.value = true;
+  try {
+    const result = await store.removeMany(targetIds);
+    if (!result) return;
+    const skippedIds = new Set(result.skipped.map((item) => item.id));
+    selectedIds.value = new Set(targetIds.filter((id) => skippedIds.has(id)));
+    if (result.deleted.length > 0 && selectedIds.value.size === 0) selecting.value = false;
+  } finally {
+    deleting.value = false;
+  }
 }
 
 </script>
@@ -513,12 +567,12 @@ async function applyTransform(): Promise<void> {
         </div>
       </div>
 
-      <!-- 批量修正中心点 / 朝向（多选） -->
+      <!-- 多选批量操作：修正中心点 / 朝向，或删除所选 -->
       <div class="batch-bar" :class="{ active: selecting }">
         <div class="batch-head">
           <button class="mini batch-toggle" :class="{ on: selecting }" type="button" @click="toggleSelecting">
             <Icon :name="selecting ? 'check' : 'grid'" :size="11" />
-            {{ selecting ? '退出多选' : '批量修正' }}
+            {{ selecting ? '退出多选' : '批量操作' }}
           </button>
           <template v-if="selecting">
             <span class="batch-count">已选 {{ selectedCount }}</span>
@@ -547,12 +601,28 @@ async function applyTransform(): Promise<void> {
               </select>
             </label>
           </div>
-          <button class="btn batch-apply" type="button" :disabled="transformDisabled" @click="applyTransform">
-            <Icon :name="store.transforming ? 'refresh' : 'rotate'" :size="12" :class="{ spin: store.transforming }" />
-            {{ store.transforming ? '处理中…' : `应用到 ${selectedCount} 个模型` }}
-          </button>
+          <div class="batch-actions">
+            <button class="btn batch-apply" type="button" :disabled="transformDisabled" @click="applyTransform">
+              <Icon :name="store.transforming ? 'refresh' : 'rotate'" :size="12" :class="{ spin: store.transforming }" />
+              {{ store.transforming ? '处理中…' : `应用到 ${selectedCount} 个模型` }}
+            </button>
+            <button
+              class="btn btn-danger batch-delete"
+              type="button"
+              :disabled="deleteDisabled"
+              :title="
+                deletableSelected.length < selectedCount
+                  ? '已锁定或仍在进行中的模型会跳过不删'
+                  : '删除选中的模型及其本地转存文件'
+              "
+              @click="removeSelected"
+            >
+              <Icon :name="deleting ? 'refresh' : 'trash'" :size="12" :class="{ spin: deleting }" />
+              {{ deleting ? '删除中…' : '删除所选' }}
+            </button>
+          </div>
           <p class="batch-hint">
-            直接改写模型文件（只调整根节点变换，不破坏骨骼与材质）；完成后会自动重渲染封面。
+            修正会直接改写模型文件（只调整根节点变换，不破坏骨骼与材质）；删除所选会连同本地转存文件一并删除，不可恢复，已锁定或进行中的会跳过。
           </p>
         </template>
       </div>
@@ -1046,9 +1116,22 @@ async function applyTransform(): Promise<void> {
   font-size: 10.5px;
 }
 
-.batch-apply {
+.batch-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.batch-apply,
+.batch-delete {
+  flex: 1;
+  min-width: 0;
   height: 24px;
+  padding: 0 6px;
+  gap: 4px;
   font-size: 11px;
+}
+
+.batch-apply {
   background: var(--accent-soft);
   border-color: transparent;
   color: var(--accent-hover);
@@ -1056,6 +1139,14 @@ async function applyTransform(): Promise<void> {
 
 .batch-apply:hover:not(:disabled) {
   background: rgba(124, 92, 255, 0.26);
+}
+
+.batch-delete {
+  border-color: transparent;
+}
+
+.batch-delete:hover:not(:disabled) {
+  background: var(--danger-soft);
 }
 
 .batch-hint {

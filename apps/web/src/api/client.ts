@@ -1,4 +1,5 @@
 import type {
+  BatchDeleteResponse,
   BatchTransformResponse,
   CommitUploadResponse,
   CreateJobBody,
@@ -103,6 +104,9 @@ export const api = {
       { method: 'POST', body: '{}' },
     ),
   deleteJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
+  /** 批量删除素材：锁定的、进行中的会在 skipped 里返回，不中断其它素材的删除 */
+  deleteJobs: (ids: string[]) =>
+    request<BatchDeleteResponse>('/api/library/delete', { method: 'POST', body: JSON.stringify({ ids }) }),
   renameJob: (id: string, name: string) =>
     request<Job>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
   /** 收藏 / 锁定是独立的标记位，只传要改的那个 */

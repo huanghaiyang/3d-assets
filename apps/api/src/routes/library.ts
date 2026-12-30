@@ -8,8 +8,10 @@ import type { FastifyInstance } from 'fastify';
 import { extensionOf, safeFileName } from '../lib/ids.js';
 import { createLogger } from '../lib/logger.js';
 import { storageDir } from '../lib/paths.js';
+import { isActivePhase, type Job } from '../store/types.js';
 import type { Workspace } from '../store/workspace.js';
-import { fileUrl, pickPrimary } from '../services/assets.js';
+import { fileUrl, pickPrimary, removeAssetFiles } from '../services/assets.js';
+import { deletePayload } from '../services/payload.js';
 import { MAX_SCAN_FILES, importGlbFolder } from '../services/folderImport.js';
 import { transformModelFile, type PivotMode } from '../services/glbTransform.js';
 import {
@@ -35,6 +37,7 @@ export interface LibraryDeps {
  *   DELETE /api/library/staging/:batchId                放弃该批次
  *   POST   /api/library/scan-glb                        扫描本地文件夹，一次性导入全部 .glb
  *   POST   /api/library/transform                       批量修正模型中心点 / 朝向（就地改写 GLB/glTF）
+ *   POST   /api/library/delete                          批量删除素材（跳过锁定 / 进行中的任务）
  */
 export async function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): Promise<void> {
   const { workspace } = deps;
@@ -276,5 +279,69 @@ export async function registerLibraryRoutes(app: FastifyInstance, deps: LibraryD
     if (transformed.length > 0) await workspace.mutate(() => undefined);
     log.info(`批量变换完成：成功 ${transformed.length} 个，跳过 ${skipped.length} 个`);
     return { ok: true, transformed, skipped };
+  });
+
+  /**
+   * 批量删除素材（素材库多选后的「删除所选」）。
+   *
+   * 请求体：{ ids: string[] }
+   * - 规则与单条 DELETE /api/jobs/:id 一致：进行中（请先取消）与已锁定的素材不删，
+   *   放进 skipped 并带上原因，其余正常删除；
+   * - 状态只写一次 state.json，随后并行清理每个素材的转存文件与输入载荷；
+   * - 文件清理失败只记日志，不回滚状态（避免界面与磁盘再次不一致）。
+   *
+   * 返回：{ ok, deleted: [{ id, name }], skipped: [{ id, name, reason }] }
+   */
+  app.post('/api/library/delete', async (request, reply) => {
+    const body = (request.body ?? {}) as { ids?: unknown };
+    const ids = Array.isArray(body.ids)
+      ? [...new Set(body.ids.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+      : [];
+    if (ids.length === 0) return reply.code(400).send({ error: '请先选择要删除的模型' });
+    if (ids.length > 300) return reply.code(400).send({ error: '单次最多批量删除 300 个模型' });
+
+    const deleted: Job[] = [];
+    const skipped: Array<{ id: string; name: string; reason: string }> = [];
+
+    for (const id of ids) {
+      const job = workspace.findJob(id);
+      if (!job) {
+        skipped.push({ id, name: id, reason: '素材不存在' });
+        continue;
+      }
+      if (isActivePhase(job.phase)) {
+        skipped.push({ id, name: job.name, reason: '任务进行中，请先取消再删除' });
+        continue;
+      }
+      // 锁定的素材禁止删除（可能已经交付或仍在被别处引用），必须先在卡片上解锁
+      if (job.locked) {
+        skipped.push({ id, name: job.name, reason: '已锁定，请先解锁再删除' });
+        continue;
+      }
+      deleted.push(job);
+    }
+
+    if (deleted.length > 0) {
+      const removeIds = new Set(deleted.map((job) => job.id));
+      await workspace.mutate((state) => {
+        state.jobs = state.jobs.filter((item) => !removeIds.has(item.id));
+      });
+      await Promise.all(
+        deleted.map(async (job) => {
+          try {
+            await Promise.all([removeAssetFiles(job.id), deletePayload(job.id)]);
+          } catch (err) {
+            log.warn(`删除素材文件失败 ${job.id}: ${(err as Error).message}`);
+          }
+        }),
+      );
+    }
+
+    log.info(`批量删除完成：成功 ${deleted.length} 个，跳过 ${skipped.length} 个`);
+    return {
+      ok: true,
+      deleted: deleted.map((job) => ({ id: job.id, name: job.name })),
+      skipped,
+    };
   });
 }

@@ -279,6 +279,14 @@ export interface BatchTransformResponse {
   skipped: Array<{ id: string; name: string; reason: string }>;
 }
 
+/** 批量删除素材（POST /api/library/delete）的返回 */
+export interface BatchDeleteResponse {
+  ok: boolean;
+  deleted: Array<{ id: string; name: string }>;
+  /** 未删除的素材（锁定 / 进行中 / 已不存在）及原因 */
+  skipped: Array<{ id: string; name: string; reason: string }>;
+}
+
 /** 顶栏硬件监控条的数据（/api/system/stats） */
 export interface SystemStats {
   ts: number;

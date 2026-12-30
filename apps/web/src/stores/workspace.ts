@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { api, ApiError } from '@/api/client';
 import type { SceneNode } from '@/viewer/sceneNodes';
 import type {
+  BatchDeleteResponse,
   BatchTransformResponse,
   FolderScanResponse,
   GenerateType,
@@ -903,6 +904,35 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /**
+   * 批量删除素材（素材库多选后的「删除所选」）。
+   *
+   * 服务端逐条校验：锁定 / 进行中 / 不存在的素材放进 skipped 原样保留，
+   * 其余连同转存文件一起删除。删除成功才刷新列表，跳过的会如实提示原因。
+   *
+   * @param ids 目标素材 id
+   * @returns 服务端的删除结果；网络 / 接口失败时返回 null
+   */
+  async function removeMany(ids: string[]): Promise<BatchDeleteResponse | null> {
+    if (ids.length === 0) return null;
+    try {
+      const result = await api.deleteJobs(ids);
+      const deletedIds = new Set(result.deleted.map((item) => item.id));
+      if (selectedId.value && deletedIds.has(selectedId.value)) selectedId.value = null;
+      if (result.deleted.length > 0) {
+        toast('success', `已删除 ${result.deleted.length} 个模型`);
+        await refresh();
+      }
+      if (result.skipped.length > 0) {
+        toast('error', `有 ${result.skipped.length} 个模型未删除：${result.skipped[0]!.reason}`);
+      }
+      return result;
+    } catch (err) {
+      toast('error', err instanceof Error ? err.message : '批量删除失败');
+      return null;
+    }
+  }
+
   async function rename(jobId: string, name: string): Promise<void> {
     try {
       const updated = await api.renameJob(jobId, name);
@@ -1053,6 +1083,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     retry,
     cancel,
     remove,
+    removeMany,
     rename,
     setJobFlags,
     saveApiKey,
